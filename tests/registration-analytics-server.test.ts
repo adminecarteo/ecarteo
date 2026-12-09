@@ -16,7 +16,7 @@ import { closeWorkspaceDatabase } from '@/server/database';
 
 const lifetime = 180 * 24 * 60 * 60 * 1000;
 const consent = (savedAt: number, analytics = true) => ({
-  version: 1,
+  version: 2,
   analytics,
   savedAt,
   expiresAt: savedAt + lifetime,
@@ -37,7 +37,8 @@ describe('registration consent at the activation boundary', () => {
     consent(activation - 1000, false),
     consent(activation - lifetime - 1000),
     consent(now + 1000),
-    { ...consent(activation - 1000), version: 2 },
+    { ...consent(activation - 1000), version: 1 },
+    { ...consent(activation - 1000), version: 3 },
     { ...consent(activation - 1000), expiresAt: now + 1 },
     { ...consent(activation - 1000), email: 'never-forward@example.test' },
     consent(Number.NaN),
@@ -147,12 +148,13 @@ describe.skipIf(!testUrl).sequential('registration activation ledger (local Post
     });
   });
 
-  it.each(['refused', 'missing', 'expired', 'later'])(
+  it.each(['refused', 'missing', 'expired', 'later', 'legacy grant'])(
     'consumes a %s consent opportunity without later backfill',
     async (kind) => {
       const { id, receipt, record } = await activate();
       let supplied: unknown = record;
       if (kind === 'refused') supplied = { ...record, analytics: false };
+      if (kind === 'legacy grant') supplied = { ...record, version: 1 };
       if (kind === 'missing') supplied = null;
       if (kind === 'expired') supplied = consent(Date.now() - lifetime - 1000);
       if (kind === 'later') {
@@ -170,6 +172,8 @@ describe.skipIf(!testUrl).sequential('registration activation ledger (local Post
       const [row] =
         await db`select decision from app_private.registration_activations where account_id=${id}`;
       expect(row.decision).toBe('declined');
+      const [profile] = await db`select active from public.profiles where id=${id}`;
+      expect(profile.active).toBe(true);
     },
   );
 

@@ -118,7 +118,7 @@ const request = (body: unknown, origin = 'https://ecarteo.fr') =>
 
 describe('registration analytics claim endpoint', () => {
   it('returns only dispatch permission and a safe next path, then clears the receipt', async () => {
-    const consent = { version: 1, analytics: true, savedAt: 1, expiresAt: 2 };
+    const consent = { version: 2, analytics: true, savedAt: 1, expiresAt: 2 };
     const response = await POST(request({ consent }));
     expect(await response.json()).toEqual({ track: true, next: '/app/requests' });
     expect(mocks.claim).toHaveBeenCalledWith(user.id, 'opaque-http-only-receipt', consent);
@@ -133,6 +133,15 @@ describe('registration analytics claim endpoint', () => {
     expect(mocks.claim).not.toHaveBeenCalled();
     expect(mocks.clear).not.toHaveBeenCalled();
     expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
+  });
+
+  it('does not silently upgrade a legacy grant before the server decides consent', async () => {
+    const legacy = { version: 1, analytics: true, savedAt: 1, expiresAt: 2 };
+    mocks.claim.mockResolvedValue({ track: false, next: '/app' });
+    const response = await POST(request({ consent: legacy }));
+    expect(mocks.claim).toHaveBeenCalledWith(user.id, 'opaque-http-only-receipt', legacy);
+    expect(await response.json()).toEqual({ track: false, next: '/app' });
+    expect(mocks.clear).toHaveBeenCalledOnce();
   });
 
   it.each([{}, { unexpected: 'form contents' }, { text: 'x'.repeat(2_000) }])(

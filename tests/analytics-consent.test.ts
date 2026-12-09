@@ -92,7 +92,7 @@ describe('public analytics consent', () => {
     runtime.saveConsent(true);
     const first = runtime.getConsentRecord();
     expect(first).toEqual({
-      version: 1,
+      version: 2,
       analytics: true,
       savedAt: Date.now(),
       expiresAt: Date.now() + runtime.CONSENT_LIFETIME_MS,
@@ -261,14 +261,15 @@ describe('public analytics consent', () => {
     const page = fixture();
     const savedAt = Date.now();
     const record = {
-      version: 1,
+      version: 2,
       analytics: true,
       savedAt,
       expiresAt: savedAt + runtime.CONSENT_LIFETIME_MS,
     };
     for (const value of [
       'not JSON',
-      JSON.stringify({ ...record, version: 2 }),
+      JSON.stringify({ ...record, version: 1 }),
+      JSON.stringify({ ...record, version: 3 }),
       JSON.stringify({ ...record, savedAt: savedAt + 1 }),
       JSON.stringify({ ...record, expiresAt: savedAt + 1_000_000 }),
       JSON.stringify({ ...record, analytics: 'true' }),
@@ -278,6 +279,74 @@ describe('public analytics consent', () => {
     }
     runtime.initializeAnalytics();
     expect(page.scripts).toHaveLength(0);
+  });
+
+  it('requires a new choice for a previous grant and removes its analytics cookies', () => {
+    const page = fixture();
+    const previous = {
+      version: 1,
+      analytics: true,
+      savedAt: Date.now() - 1000,
+      expiresAt: Date.now() - 1000 + runtime.CONSENT_LIFETIME_MS,
+    };
+    page.storage.set(runtime.CONSENT_STORAGE_KEY, JSON.stringify(previous));
+    page.cookies.set('_ga', 'old-client');
+    page.cookies.set('_ga_X9BFFJ9M78', 'old-session');
+    page.cookies.set('language', 'fr');
+    runtime.initializeAnalytics();
+    expect(runtime.readConsent()).toBeNull();
+    expect(runtime.getConsentRecord()).toBeNull();
+    expect(page.scripts).toHaveLength(0);
+    expect(page.window.dataLayer).toBeUndefined();
+    expect([...page.cookies.keys()]).toEqual(['language']);
+    expect(page.window.localStorage.setItem).not.toHaveBeenCalled();
+
+    runtime.saveConsent(true);
+    expect(JSON.parse(page.storage.get('ecarteo.cookie-consent.v1')!)).toEqual({
+      version: 2,
+      analytics: true,
+      savedAt: Date.now(),
+      expiresAt: Date.now() + runtime.CONSENT_LIFETIME_MS,
+    });
+    expect(page.scripts).toHaveLength(1);
+    page.scripts[0].onload?.();
+    expect(page.pageViews()).toHaveLength(1);
+  });
+
+  it('preserves a previous refusal without renewing its original expiry or producing a new proof', () => {
+    const page = fixture();
+    const expiresAt = Date.now() + 1000;
+    const previous = {
+      version: 1,
+      analytics: false,
+      savedAt: expiresAt - runtime.CONSENT_LIFETIME_MS,
+      expiresAt,
+    };
+    page.storage.set(runtime.CONSENT_STORAGE_KEY, JSON.stringify(previous));
+    runtime.initializeAnalytics();
+    expect(runtime.readConsent()).toBe('refused');
+    expect(runtime.getConsentRecord()).toBeNull();
+    expect(page.scripts).toHaveLength(0);
+    expect(page.window.localStorage.setItem).not.toHaveBeenCalled();
+    expect(JSON.parse(page.storage.get(runtime.CONSENT_STORAGE_KEY)!)).toEqual(previous);
+    vi.advanceTimersByTime(1000);
+    expect(runtime.readConsent()).toBeNull();
+    expect(page.scripts).toHaveLength(0);
+  });
+
+  it('fails closed if an older open tab overwrites a fresh choice with a version 1 grant', () => {
+    const page = fixture();
+    runtime.initializeAnalytics();
+    runtime.saveConsent(true);
+    page.scripts[0].onload?.();
+    const fresh = runtime.getConsentRecord();
+    page.storage.set(runtime.CONSENT_STORAGE_KEY, JSON.stringify({ ...fresh, version: 1 }));
+    page.events.get('storage')?.({ key: runtime.CONSENT_STORAGE_KEY });
+    expect(runtime.readConsent()).toBeNull();
+    expect(runtime.getConsentRecord()).toBeNull();
+    expect(page.window['ga-disable-G-X9BFFJ9M78']).toBe(true);
+    runtime.trackPublicPage();
+    expect(page.pageViews()).toHaveLength(1);
   });
 
   it('honours a refusal in another tab and observes storage being cleared', () => {

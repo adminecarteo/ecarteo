@@ -8,6 +8,24 @@ const localOrigin = 'http://127.0.0.1:3216';
 const measurementId = 'G-X9BFFJ9M78';
 const consentKey = 'ecarteo.cookie-consent.v1';
 const artifacts = path.join(tmpdir(), 'ecarteo-consent-qa');
+const consentLifetime = 180 * 86_400_000;
+
+async function seedPreviousChoice(context: BrowserContext, analytics: boolean) {
+  const savedAt = Date.now() - 60_000;
+  const record = { version: 1, analytics, savedAt, expiresAt: savedAt + consentLifetime };
+  await context.addInitScript(
+    ({ key, record }) => {
+      if (location.origin !== 'https://ecarteo.fr') return;
+      // Do not reapply the previous grant after the visitor makes a fresh choice.
+      if (!localStorage.getItem('ecarteo.test-consent-seeded')) {
+        localStorage.setItem(key, JSON.stringify(record));
+        localStorage.setItem('ecarteo.test-consent-seeded', '1');
+      }
+    },
+    { key: consentKey, record },
+  );
+  return record;
+}
 
 // Exercise the real production-origin guard against the built local artifact.
 // Every external request is intercepted: these regression tests send no analytics.
@@ -146,6 +164,99 @@ test('acceptance loads the requested GA4 tag once and queues one sanitized page_
   expect(problems).toEqual([]);
 });
 
+for (const choice of ['accept', 'refuse', 'customise'] as const) {
+  test(`a previous page-view grant requires a fresh ${choice} choice before measurement`, async ({
+    page,
+    context,
+  }) => {
+    const network = await isolateSite(context);
+    const problems = observeProblems(page);
+    const previous = await seedPreviousChoice(context, true);
+    await context.addCookies([
+      { name: '_ga', value: 'legacy-fixture', domain: '.ecarteo.fr', path: '/', secure: true },
+      { name: '_ga_X9BFFJ9M78', value: 'legacy-fixture', url: publicOrigin, secure: true },
+    ]);
+    await page.goto(publicOrigin);
+    const banner = page.getByRole('region', { name: 'Choix des cookies', exact: true });
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText('inscriptions finalisées');
+    await page.waitForLoadState('networkidle');
+    expect(network.googleRequests).toEqual([]);
+    expect(await pageViews(page)).toEqual([]);
+    expect(await analyticsCookies(context)).toEqual([]);
+    expect(
+      await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), consentKey),
+    ).toEqual(previous);
+
+    if (choice === 'customise') {
+      await banner.getByRole('button', { name: 'Personnaliser', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'Gérer les cookies', exact: true });
+      const option = dialog.getByRole('checkbox', {
+        name: 'Mesure d’audience (Google Analytics)',
+        exact: true,
+      });
+      await expect(option).not.toBeChecked();
+      await expect(dialog).toContainText('après confirmation de l’email');
+      await option.check();
+      await dialog.getByRole('button', { name: 'Enregistrer mes choix', exact: true }).click();
+    } else {
+      await banner
+        .getByRole('button', { name: choice === 'accept' ? 'Accepter' : 'Refuser', exact: true })
+        .click();
+    }
+    await expect(banner).toBeHidden();
+    const renewed = await page.evaluate(
+      (key) => JSON.parse(localStorage.getItem(key)!),
+      consentKey,
+    );
+    expect(renewed).toMatchObject({ version: 2, analytics: choice !== 'refuse' });
+    expect(renewed.savedAt).toBeGreaterThan(previous.savedAt);
+    expect(renewed.expiresAt).toBe(renewed.savedAt + consentLifetime);
+    if (choice !== 'refuse') await expect.poll(() => pageViews(page)).toHaveLength(1);
+    else expect(network.googleRequests).toEqual([]);
+
+    await page.reload();
+    await expect(banner).toBeHidden();
+    await page.waitForLoadState('networkidle');
+    if (choice !== 'refuse') await expect.poll(() => pageViews(page)).toHaveLength(1);
+    else {
+      expect(network.googleRequests).toEqual([]);
+      expect(await pageViews(page)).toEqual([]);
+    }
+    expect(network.unexpectedRequests).toEqual([]);
+    expect(problems).toEqual([]);
+  });
+}
+
+test('a valid previous refusal remains refused without a new prompt or renewed expiry', async ({
+  page,
+  context,
+}) => {
+  const network = await isolateSite(context);
+  const previous = await seedPreviousChoice(context, false);
+  await page.goto(publicOrigin);
+  const banner = page.getByRole('region', { name: 'Choix des cookies', exact: true });
+  await expect(page.getByRole('button', { name: 'Gérer les cookies', exact: true })).toBeVisible();
+  await expect(banner).toBeHidden();
+  await page.waitForLoadState('networkidle');
+  await page.getByRole('button', { name: 'Gérer les cookies', exact: true }).click();
+  await expect(
+    page.getByRole('dialog').getByRole('checkbox', {
+      name: 'Mesure d’audience (Google Analytics)',
+      exact: true,
+    }),
+  ).not.toBeChecked();
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await expect(banner).toBeHidden();
+  await page.waitForLoadState('networkidle');
+  expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), consentKey)).toEqual(
+    previous,
+  );
+  expect(network.googleRequests).toEqual([]);
+  expect(await analyticsCookies(context)).toEqual([]);
+});
+
 test('preferences default to analytics off, support keyboard dismissal and allow later withdrawal', async ({
   page,
   context,
@@ -252,7 +363,7 @@ test('expired consent is requested again without starting analytics', async ({ p
       localStorage.setItem(
         key,
         JSON.stringify({
-          version: 1,
+          version: 2,
           analytics: true,
           savedAt: Date.now() - 181 * 86_400_000,
           expiresAt: Date.now() - 86_400_000,
@@ -299,6 +410,9 @@ for (const width of [320, 390]) {
         exact: true,
       });
       await expect(banner).toBeVisible();
+      await expect(banner).toContainText(
+        locale === 'fr' ? 'inscriptions finalisées' : 'registrations completed',
+      );
       await expectNoOverflow(page);
       for (const choice of await banner.getByRole('button').all()) {
         expect(await choice.evaluate((button) => button.scrollWidth <= button.clientWidth)).toBe(
@@ -314,8 +428,18 @@ for (const width of [320, 390]) {
         exact: true,
       });
       await expect(dialog).toBeVisible();
+      await expect(dialog).toContainText(
+        locale === 'fr' ? 'après confirmation de l’email' : 'after email confirmation',
+      );
       await expectNoOverflow(page);
       await page.screenshot({ path: path.join(artifacts, `preferences-${width}-${locale}.png`) });
+      const saveChoices = dialog.getByRole('button', {
+        name: locale === 'fr' ? 'Enregistrer mes choix' : 'Save my choices',
+        exact: true,
+      });
+      await saveChoices.scrollIntoViewIfNeeded();
+      await expect(saveChoices).toBeInViewport();
+      await expect(saveChoices).toBeEnabled();
       await dialog
         .getByRole('button', { name: locale === 'fr' ? 'Fermer' : 'Close', exact: true })
         .click();

@@ -1,16 +1,22 @@
 import { PUBLIC_PAGE_PATHS, PUBLIC_SITE_ORIGIN, type PublicPagePath } from './public-site';
+import { ANALYTICS_CONSENT_VERSION, CONSENT_LIFETIME_MS } from './analytics-policy';
+
+export { CONSENT_LIFETIME_MS } from './analytics-policy';
 
 export const GA4_MEASUREMENT_ID = 'G-X9BFFJ9M78';
+// Keep the storage key stable: a new choice also invalidates version 1 grants
+// in already-open older tabs through their existing storage event listener.
 export const CONSENT_STORAGE_KEY = 'ecarteo.cookie-consent.v1';
-export const CONSENT_LIFETIME_MS = 180 * 24 * 60 * 60 * 1000;
 export type ConsentChoice = 'accepted' | 'refused' | null;
 
 export type ConsentRecord = {
-  version: 1;
+  version: typeof ANALYTICS_CONSENT_VERSION;
   analytics: boolean;
   savedAt: number;
   expiresAt: number;
 };
+type StoredConsent =
+  ConsentRecord | (Omit<ConsentRecord, 'version' | 'analytics'> & { version: 1; analytics: false });
 type AnalyticsWindow = Window & {
   dataLayer?: IArguments[];
   gtag?: (...args: unknown[]) => void;
@@ -47,36 +53,51 @@ function browser(): AnalyticsWindow | null {
   return typeof window === 'undefined' ? null : (window as AnalyticsWindow);
 }
 
-function validRecord(value: unknown): value is ConsentRecord {
-  if (!value || typeof value !== 'object') return false;
-  const record = value as Partial<ConsentRecord>;
-  return (
-    record.version === 1 &&
+function parseRecord(value: unknown): StoredConsent | null {
+  if (!value || typeof value !== 'object') return null;
+  const record = value as Partial<Omit<ConsentRecord, 'version'>> & { version?: unknown };
+  const now = Date.now();
+  if (!(
+    (record.version === ANALYTICS_CONSENT_VERSION ||
+      (record.version === 1 && record.analytics === false)) &&
     typeof record.analytics === 'boolean' &&
     typeof record.savedAt === 'number' &&
-    Number.isFinite(record.savedAt) &&
-    record.savedAt <= Date.now() &&
+    Number.isSafeInteger(record.savedAt) &&
+    record.savedAt >= 0 &&
+    record.savedAt <= now &&
     typeof record.expiresAt === 'number' &&
+    Number.isSafeInteger(record.expiresAt) &&
     record.expiresAt === record.savedAt + CONSENT_LIFETIME_MS &&
-    record.expiresAt > Date.now()
-  );
+    record.expiresAt > now
+  ))
+    return null;
+  // Keep the original refusal and expiry without upgrading or rewriting it.
+  if (record.version === 1) {
+    return { version: 1, analytics: false, savedAt: record.savedAt, expiresAt: record.expiresAt };
+  }
+  return {
+    version: ANALYTICS_CONSENT_VERSION,
+    analytics: record.analytics,
+    savedAt: record.savedAt,
+    expiresAt: record.expiresAt,
+  };
 }
 
-function storedRecord(): ConsentRecord | null {
+function storedRecord(): StoredConsent | null {
   const target = browser();
   if (!target) return null;
-  if (storageUnavailable) return validRecord(memoryChoice) ? memoryChoice : null;
+  if (storageUnavailable) return parseRecord(memoryChoice);
   let stored: string | null;
   try {
     stored = target.localStorage.getItem(CONSENT_STORAGE_KEY);
   } catch {
     // Browsers can deny storage entirely; an explicit choice still works for this page.
-    return validRecord(memoryChoice) ? memoryChoice : null;
+    return parseRecord(memoryChoice);
   }
   if (!stored) return null;
   try {
     const record: unknown = JSON.parse(stored);
-    return validRecord(record) ? record : null;
+    return parseRecord(record);
   } catch {
     return null;
   }
@@ -85,7 +106,7 @@ function storedRecord(): ConsentRecord | null {
 /** The current, validated proof, limited to consent fields and safe to pass to our API. */
 export function getConsentRecord(): Readonly<ConsentRecord> | null {
   const record = storedRecord();
-  if (!record) {
+  if (!record || record.version !== ANALYTICS_CONSENT_VERSION) {
     recordSnapshot = null;
     return null;
   }
@@ -95,7 +116,7 @@ export function getConsentRecord(): Readonly<ConsentRecord> | null {
     recordSnapshot.expiresAt !== record.expiresAt
   ) {
     recordSnapshot = Object.freeze({
-      version: 1,
+      version: ANALYTICS_CONSENT_VERSION,
       analytics: record.analytics,
       savedAt: record.savedAt,
       expiresAt: record.expiresAt,
@@ -277,7 +298,7 @@ export function saveConsent(analytics: boolean): void {
   if (!target) return;
   const savedAt = Date.now();
   const record: ConsentRecord = {
-    version: 1,
+    version: ANALYTICS_CONSENT_VERSION,
     analytics,
     savedAt,
     expiresAt: savedAt + CONSENT_LIFETIME_MS,

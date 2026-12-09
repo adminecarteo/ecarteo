@@ -130,8 +130,8 @@ export function CookieConsent() {
             </div>
             <Dialog.Description className={styles.description}>
               {copy(
-                'Vous pouvez modifier ou retirer votre accord à tout moment depuis le pied de page. Votre choix est conservé pendant six mois dans ce navigateur.',
-                'You can change or withdraw your permission at any time from the footer. Your choice is saved for six months in this browser.',
+                'Nous vous demandons un nouveau choix si votre précédent accord couvrait uniquement les visites de pages. Vous pouvez modifier ou retirer votre accord à tout moment depuis le pied de page. Votre nouveau choix est conservé pendant six mois dans ce navigateur.',
+                'We ask you to choose again if your previous permission covered only page visits. You can change or withdraw your permission at any time from the footer. Your new choice is saved for six months in this browser.',
               )}
             </Dialog.Description>
 

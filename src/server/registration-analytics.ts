@@ -2,14 +2,14 @@ import 'server-only';
 import { createHash, randomBytes } from 'node:crypto';
 import { cookies } from 'next/headers';
 import { z } from 'zod';
+import { ANALYTICS_CONSENT_VERSION, CONSENT_LIFETIME_MS } from '@/lib/analytics-policy';
 import { database } from './database';
 
 export const REGISTRATION_RECEIPT_COOKIE = 'ecarteo-registration-receipt';
 export const REGISTRATION_RECEIPT_SECONDS = 10 * 60;
-const CONSENT_LIFETIME_MS = 180 * 24 * 60 * 60 * 1000;
 const consentSchema = z
   .object({
-    version: z.literal(1),
+    version: z.literal(ANALYTICS_CONSENT_VERSION),
     analytics: z.boolean(),
     savedAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
     expiresAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),

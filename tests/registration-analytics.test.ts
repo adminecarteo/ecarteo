@@ -91,7 +91,7 @@ describe('registration completion analytics', () => {
   function accept(page: ReturnType<typeof fixture>, expiresAt?: number) {
     const savedAt = expiresAt ? expiresAt - consent.CONSENT_LIFETIME_MS : Date.now() - 1000;
     const record = {
-      version: 1,
+      version: 2,
       analytics: true,
       savedAt,
       expiresAt: savedAt + consent.CONSENT_LIFETIME_MS,
@@ -104,6 +104,26 @@ describe('registration completion analytics', () => {
     const event = page.analyticsEvents().find((entry) => entry[1] === 'sign_up');
     (event?.[2] as { event_callback: () => void }).event_callback();
   }
+
+  it.each([true, false])(
+    'does not send registration analytics for a version 1 choice (%s)',
+    async (analytics) => {
+      const page = fixture();
+      const current = accept(page);
+      page.storage.set(
+        consent.CONSENT_STORAGE_KEY,
+        JSON.stringify({ ...current, version: 1, analytics }),
+      );
+      await expect(registration.completeRegistration()).resolves.toEqual({ next: '/app/requests' });
+      expect(page.window.fetch).toHaveBeenCalledExactlyOnceWith(
+        '/api/analytics/registration',
+        expect.objectContaining({ body: JSON.stringify({ consent: null }) }),
+      );
+      // Even an unexpected positive server response cannot revive an earlier grant.
+      expect(page.scripts).toHaveLength(0);
+      expect(page.analyticsEvents()).toHaveLength(0);
+    },
+  );
 
   it('is inert during SSR and on regular login, callback and app pages', async () => {
     await expect(registration.completeRegistration()).resolves.toEqual({ next: '/app' });

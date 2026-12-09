@@ -11,11 +11,11 @@ const productionOrigin = 'https://ecarteo.fr';
 const measurementId = 'G-X9BFFJ9M78';
 const consentKey = 'ecarteo.cookie-consent.v1';
 const consentLifetime = 180 * 86_400_000;
-type ConsentRecord = { version: 1; analytics: boolean; savedAt: number; expiresAt: number };
+type ConsentRecord = { version: 1 | 2; analytics: boolean; savedAt: number; expiresAt: number };
 
 function consent(analytics: boolean, expired = false): ConsentRecord {
   const savedAt = Date.now() - (expired ? consentLifetime + 1000 : 1000);
-  return { version: 1, analytics, savedAt, expiresAt: savedAt + consentLifetime };
+  return { version: 2, analytics, savedAt, expiresAt: savedAt + consentLifetime };
 }
 
 function gate(hold = false) {
@@ -258,14 +258,23 @@ test.describe('isolated confirmed-registration analytics', () => {
     expect(fixture.unexpectedRequests).toEqual([]);
   });
 
-  for (const choice of ['absent', 'refused', 'expired'] as const) {
+  for (const choice of [
+    'absent',
+    'refused',
+    'expired',
+    'previous grant',
+    'previous refusal',
+  ] as const) {
     test(`${choice} consent never loads Google, even if a stale claim says track`, async ({
       page,
       context,
       baseURL,
     }) => {
       const record =
-        choice === 'absent' ? null : consent(choice !== 'refused', choice === 'expired');
+        choice === 'absent'
+          ? null
+          : consent(choice !== 'refused' && choice !== 'previous refusal', choice === 'expired');
+      if (record && choice.startsWith('previous')) record.version = 1;
       const fixture = await registrationFixture(context, baseURL!, { consent: record });
       await page.goto(`${productionOrigin}/registration-complete`);
       await expect(page).toHaveURL(`${productionOrigin}/app/requests`);
@@ -357,89 +366,112 @@ test.describe('isolated confirmed-registration analytics', () => {
 });
 
 test.describe('actual local activation receipt', () => {
-  test('Mailpit confirmation creates and consumes one receipt; replay and ordinary login do not', async ({
-    page,
-    context,
-    request,
-    baseURL,
-  }) => {
-    test.skip(
-      process.env.ECARTEO_LOCAL_MAILPIT_E2E !== '1',
-      'Requires local Supabase/Mailpit with the registration migration applied.',
-    );
-    expect(baseURL).toBe('http://127.0.0.1:3000');
-    expect(process.env.NEXT_PUBLIC_SUPABASE_URL).toBe('http://127.0.0.1:55321');
-    const record = consent(true);
-    await context.addInitScript(
-      ({ key, record }) => localStorage.setItem(key, JSON.stringify(record)),
-      { key: consentKey, record },
-    );
-    const googleRequests: string[] = [];
-    let claimCount = 0;
-    const claimResults: { status: number; body: unknown }[] = [];
-    await page.route('**/api/analytics/registration', async (route) => {
-      const response = await route.fetch();
-      claimResults.push({ status: response.status(), body: await response.json() });
-      await route.fulfill({ response });
+  for (const choice of ['accepted', 'refused', 'previous grant'] as const) {
+    test(`Mailpit confirmation with ${choice} consent consumes one receipt; replay and ordinary login do not`, async ({
+      page,
+      context,
+      request,
+      baseURL,
+    }) => {
+      test.skip(
+        process.env.ECARTEO_LOCAL_MAILPIT_E2E !== '1',
+        'Requires local Supabase/Mailpit with the registration migration applied.',
+      );
+      expect(baseURL).toBe('http://127.0.0.1:3000');
+      expect(process.env.NEXT_PUBLIC_SUPABASE_URL).toBe('http://127.0.0.1:55321');
+      const record = consent(choice !== 'refused');
+      if (choice === 'previous grant') record.version = 1;
+      await context.addInitScript(
+        ({ key, record }) => {
+          if (!localStorage.getItem('ecarteo.test-consent-initialized')) {
+            localStorage.setItem(key, JSON.stringify(record));
+            localStorage.setItem('ecarteo.test-consent-initialized', '1');
+          }
+        },
+        { key: consentKey, record },
+      );
+      const googleRequests: string[] = [];
+      let claimCount = 0;
+      const claimResults: { status: number; body: unknown }[] = [];
+      await page.route('**/api/analytics/registration', async (route) => {
+        const response = await route.fetch();
+        claimResults.push({ status: response.status(), body: await response.json() });
+        await route.fulfill({ response });
+      });
+      page.on('request', (item) => {
+        if (new URL(item.url()).pathname === '/api/analytics/registration') claimCount += 1;
+        if (
+          /(^|\.)(?:googletagmanager\.com|google-analytics\.com)$/.test(
+            new URL(item.url()).hostname,
+          )
+        )
+          googleRequests.push(item.url());
+      });
+      const email = `registration-analytics-${randomUUID()}@example.test`;
+      const password = `Local-${randomUUID()}`;
+      await page.goto('/signup');
+      await page.getByLabel('Votre nom', { exact: true }).fill('Test activation locale');
+      await page.getByLabel('Organisation', { exact: true }).fill('Test local analytics');
+      await page.getByLabel('Adresse email professionnelle', { exact: true }).fill(email);
+      await page.getByLabel('Mot de passe', { exact: true }).fill(password);
+      await page.getByLabel('Confirmer le mot de passe', { exact: true }).fill(password);
+      await page.getByRole('button', { name: 'Créer mon espace', exact: true }).click();
+      await expect(
+        page.getByRole('heading', { name: 'Consultez votre messagerie', exact: true }),
+      ).toBeVisible();
+      expect(claimCount).toBe(0);
+      const mailpit = 'http://127.0.0.1:55324/api/v1';
+      let messageId: string | undefined;
+      await expect
+        .poll(async () => {
+          const response = await request.get(`${mailpit}/search`, {
+            params: { query: `to:${email}`, limit: 1 },
+          });
+          const data = await response.json();
+          messageId = data.messages[0]?.ID;
+          return Boolean(messageId);
+        })
+        .toBe(true);
+      const message = await (await request.get(`${mailpit}/message/${messageId}`)).json();
+      const href = /href="([^"]*\/auth\/confirm\?[^"]+)"/.exec(message.HTML)?.[1];
+      expect(href).toBeTruthy();
+      const link = new URL(href!.replaceAll('&amp;', '&'));
+      expect(link.origin).toBe(baseURL);
+      expect(link.searchParams.get('type')).toBe('signup');
+      await page.goto(link.href);
+      await expect.poll(() => claimResults.length).toBe(1);
+      expect(claimResults[0]).toEqual({
+        status: 200,
+        body: { track: choice === 'accepted', next: '/app' },
+      });
+      await expect(page).toHaveURL(`${baseURL}/app`);
+      expect(claimCount).toBe(1);
+      expect(googleRequests).toEqual([]); // Localhost never sends production analytics.
+      if (choice !== 'accepted') {
+        const savedAt = Date.now();
+        await page.evaluate(
+          ({ key, record }) => localStorage.setItem(key, JSON.stringify(record)),
+          {
+            key: consentKey,
+            record: { version: 2, analytics: true, savedAt, expiresAt: savedAt + consentLifetime },
+          },
+        );
+      }
+      await page.goto('/registration-complete');
+      await expect.poll(() => claimResults.length).toBe(2);
+      expect(claimResults[1].body).toMatchObject({ track: false });
+      await expect(page).toHaveURL(`${baseURL}/app`);
+      expect(claimCount).toBe(2);
+      await page.reload();
+      await expect(page).toHaveURL(`${baseURL}/app`);
+      await page.goto(link.href);
+      await expect(page).toHaveURL(/\/login\?notice=invalid-link$/);
+      await page.getByLabel('Adresse email professionnelle', { exact: true }).fill(email);
+      await page.getByLabel('Mot de passe', { exact: true }).fill(password);
+      await page.getByRole('button', { name: 'Se connecter', exact: true }).click();
+      await expect(page).toHaveURL(`${baseURL}/app`);
+      expect(claimCount).toBe(2);
+      expect(googleRequests).toEqual([]);
     });
-    page.on('request', (item) => {
-      if (new URL(item.url()).pathname === '/api/analytics/registration') claimCount += 1;
-      if (
-        /(^|\.)(?:googletagmanager\.com|google-analytics\.com)$/.test(new URL(item.url()).hostname)
-      )
-        googleRequests.push(item.url());
-    });
-    const email = `registration-analytics-${randomUUID()}@example.test`;
-    const password = `Local-${randomUUID()}`;
-    await page.goto('/signup');
-    await page.getByLabel('Votre nom', { exact: true }).fill('Test activation locale');
-    await page.getByLabel('Organisation', { exact: true }).fill('Test local analytics');
-    await page.getByLabel('Adresse email professionnelle', { exact: true }).fill(email);
-    await page.getByLabel('Mot de passe', { exact: true }).fill(password);
-    await page.getByLabel('Confirmer le mot de passe', { exact: true }).fill(password);
-    await page.getByRole('button', { name: 'Créer mon espace', exact: true }).click();
-    await expect(
-      page.getByRole('heading', { name: 'Consultez votre messagerie', exact: true }),
-    ).toBeVisible();
-    expect(claimCount).toBe(0);
-    const mailpit = 'http://127.0.0.1:55324/api/v1';
-    let messageId: string | undefined;
-    await expect
-      .poll(async () => {
-        const response = await request.get(`${mailpit}/search`, {
-          params: { query: `to:${email}`, limit: 1 },
-        });
-        const data = await response.json();
-        messageId = data.messages[0]?.ID;
-        return Boolean(messageId);
-      })
-      .toBe(true);
-    const message = await (await request.get(`${mailpit}/message/${messageId}`)).json();
-    const href = /href="([^"]*\/auth\/confirm\?[^"]+)"/.exec(message.HTML)?.[1];
-    expect(href).toBeTruthy();
-    const link = new URL(href!.replaceAll('&amp;', '&'));
-    expect(link.origin).toBe(baseURL);
-    expect(link.searchParams.get('type')).toBe('signup');
-    await page.goto(link.href);
-    await expect.poll(() => claimResults.length).toBe(1);
-    expect(claimResults[0]).toEqual({ status: 200, body: { track: true, next: '/app' } });
-    await expect(page).toHaveURL(`${baseURL}/app`);
-    expect(claimCount).toBe(1);
-    expect(googleRequests).toEqual([]); // Localhost never sends production analytics.
-    await page.goto('/registration-complete');
-    await expect.poll(() => claimResults.length).toBe(2);
-    expect(claimResults[1].body).toMatchObject({ track: false });
-    await expect(page).toHaveURL(`${baseURL}/app`);
-    expect(claimCount).toBe(2);
-    await page.reload();
-    await expect(page).toHaveURL(`${baseURL}/app`);
-    await page.goto(link.href);
-    await expect(page).toHaveURL(/\/login\?notice=invalid-link$/);
-    await page.getByLabel('Adresse email professionnelle', { exact: true }).fill(email);
-    await page.getByLabel('Mot de passe', { exact: true }).fill(password);
-    await page.getByRole('button', { name: 'Se connecter', exact: true }).click();
-    await expect(page).toHaveURL(`${baseURL}/app`);
-    expect(claimCount).toBe(2);
-    expect(googleRequests).toEqual([]);
-  });
+  }
 });
