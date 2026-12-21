@@ -10,6 +10,7 @@ import {
   beginRegistrationVerification,
   claimRegistrationReceipt,
   issueRegistrationReceipt,
+  offerRegistrationConsent,
   registrationConsentAccepted,
 } from '@/server/registration-analytics';
 import { closeWorkspaceDatabase } from '@/server/database';
@@ -28,6 +29,19 @@ describe('registration consent at the activation boundary', () => {
   it('requires acceptance before activation that remains valid now', () => {
     expect(registrationConsentAccepted(consent(activation - 1000), activation, now)).toBe(true);
     expect(registrationConsentAccepted(consent(activation + 1), activation, now)).toBe(false);
+  });
+
+  it('only accepts a new completion choice in the lifetime of the verification receipt', () => {
+    const issued = activation + 300;
+    expect(registrationConsentAccepted(consent(issued + 5), activation, now, issued)).toBe(true);
+    expect(registrationConsentAccepted(consent(issued - 1), activation, now, issued)).toBe(false);
+    expect(registrationConsentAccepted(consent(now + 1), activation, now, issued)).toBe(false);
+    expect(registrationConsentAccepted(consent(issued, false), activation, now, issued)).toBe(
+      false,
+    );
+    expect(
+      registrationConsentAccepted({ ...consent(issued), version: 1 }, activation, now, issued),
+    ).toBe(false);
   });
   it.each([
     null,
@@ -148,6 +162,48 @@ describe.skipIf(!testUrl).sequential('registration activation ledger (local Post
     });
   });
 
+  it('offers an unspent receipt without renewing it, then permits only one fresh acceptance', async () => {
+    const { id, receipt } = await activate('/app/requests');
+    await db`update app_private.registration_activations
+      set activated_at=clock_timestamp()-interval '60 seconds',
+          receipt_issued_at=clock_timestamp()-interval '30 seconds',
+          receipt_expires_at=clock_timestamp()+interval '570 seconds'
+      where account_id=${id}`;
+    const first = await offerRegistrationConsent(id, receipt);
+    expect(first).toEqual({ track: false, next: '/app/requests', remainingMs: expect.any(Number) });
+    expect(first.remainingMs).toBeGreaterThan(0);
+    expect(first.remainingMs).toBeLessThanOrEqual(570_000);
+    const second = await offerRegistrationConsent(id, receipt);
+    expect(second.remainingMs).toBeLessThanOrEqual(first.remainingMs!);
+    const [before] =
+      await db`select decision,settled_at from app_private.registration_activations where account_id=${id}`;
+    expect(before).toMatchObject({ decision: null, settled_at: null });
+    const choice = consent(Date.now() - 1000);
+    const claims = await Promise.all(
+      Array.from({ length: 10 }, () => claimRegistrationReceipt(id, receipt, choice, 'accept')),
+    );
+    expect(claims.filter(({ track }) => track)).toEqual([{ track: true, next: '/app/requests' }]);
+    expect(await offerRegistrationConsent(id, receipt)).not.toHaveProperty('remainingMs');
+    expect((await claimRegistrationReceipt(id, receipt, choice, 'accept')).track).toBe(false);
+  });
+
+  it('cannot open a choice for a forged or mismatched receipt or undo a skipped choice', async () => {
+    const { id, receipt } = await activate();
+    const stranger = await pending();
+    for (const result of [
+      await offerRegistrationConsent(stranger, receipt),
+      await offerRegistrationConsent(id, randomBytes(32).toString('base64url')),
+      await offerRegistrationConsent(id, undefined),
+    ])
+      expect(result).toEqual({ track: false, next: '/app' });
+    expect(await offerRegistrationConsent(id, receipt)).toHaveProperty('remainingMs');
+    expect((await claimRegistrationReceipt(id, receipt, null)).track).toBe(false);
+    expect(await offerRegistrationConsent(id, receipt)).not.toHaveProperty('remainingMs');
+    expect((await claimRegistrationReceipt(id, receipt, consent(Date.now()), 'accept')).track).toBe(
+      false,
+    );
+  });
+
   it.each(['refused', 'missing', 'expired', 'later', 'legacy grant'])(
     'consumes a %s consent opportunity without later backfill',
     async (kind) => {
@@ -201,7 +257,8 @@ describe.skipIf(!testUrl).sequential('registration activation ledger (local Post
     const { id, receipt, record } = await activate();
     await db`update app_private.registration_activations set receipt_issued_at=clock_timestamp()-interval '11 minutes',
       receipt_expires_at=clock_timestamp()-interval '1 minute' where account_id=${id}`;
-    expect(await claimRegistrationReceipt(id, receipt, record)).toEqual({
+    expect(await offerRegistrationConsent(id, receipt)).not.toHaveProperty('remainingMs');
+    expect(await claimRegistrationReceipt(id, receipt, record, 'accept')).toEqual({
       track: false,
       next: '/app',
     });
@@ -213,6 +270,7 @@ describe.skipIf(!testUrl).sequential('registration activation ledger (local Post
   it('refuses inactive accounts and never replays after reactivation', async () => {
     const { id, receipt, record } = await activate();
     await db`update public.profiles set active=false where id=${id}`;
+    expect(await offerRegistrationConsent(id, receipt)).not.toHaveProperty('remainingMs');
     expect(await claimRegistrationReceipt(id, receipt, record)).toEqual({
       track: false,
       next: '/app',

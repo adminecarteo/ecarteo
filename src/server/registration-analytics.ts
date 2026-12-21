@@ -17,6 +17,7 @@ const consentSchema = z
   .strict();
 export type RegistrationNext = '/app' | '/app/requests';
 export type RegistrationClaim = { track: boolean; next: RegistrationNext };
+export type RegistrationOffer = { track: false; next: RegistrationNext; remainingMs?: number };
 const noClaim: RegistrationClaim = { track: false, next: '/app' };
 const receiptHash = (receipt: string) => createHash('sha256').update(receipt).digest('hex');
 const validReceipt = (receipt: string | undefined): receipt is string =>
@@ -30,18 +31,22 @@ const cookieOptions = () => ({
   path: '/',
 });
 
-/** Consent must already exist at activation, and still be accepted and unexpired at dispatch. */
+/** A stored grant must predate activation. Only a choice made on the completion
+ * screen can use a fresh grant from inside the current receipt's lifetime. */
 export function registrationConsentAccepted(
   value: unknown,
   activatedAtMs: number,
   nowMs: number,
+  explicitChoiceIssuedAtMs?: number,
 ): boolean {
   const parsed = consentSchema.safeParse(value);
   if (!parsed.success) return false;
   const consent = parsed.data;
   return (
     consent.analytics &&
-    consent.savedAt <= activatedAtMs &&
+    (explicitChoiceIssuedAtMs === undefined
+      ? consent.savedAt <= activatedAtMs
+      : consent.savedAt >= Math.floor(explicitChoiceIssuedAtMs)) &&
     consent.savedAt <= nowMs &&
     consent.expiresAt === consent.savedAt + CONSENT_LIFETIME_MS &&
     consent.expiresAt > nowMs
@@ -99,16 +104,39 @@ export async function clearRegistrationReceipt(): Promise<void> {
   (await cookies()).set(REGISTRATION_RECEIPT_COOKIE, '', { ...cookieOptions(), maxAge: 0 });
 }
 
+/** A read-only check for the verification browser. Never renew or consume the receipt here. */
+export async function offerRegistrationConsent(
+  userId: string,
+  receipt: string | undefined,
+): Promise<RegistrationOffer> {
+  const unavailable: RegistrationOffer = { track: false, next: '/app' };
+  if (!validReceipt(receipt) || !z.uuid().safeParse(userId).success) return unavailable;
+  const [row] = await database()`select a.next_path,
+      floor(extract(epoch from (a.receipt_expires_at - clock_timestamp())) * 1000) as remaining_ms
+    from app_private.registration_activations a
+    join public.profiles p on p.id=a.account_id join auth.users u on u.id=a.account_id
+    where a.account_id=${userId} and a.receipt_hash=${receiptHash(receipt)}
+      and a.settled_at is null and a.receipt_issued_at<=clock_timestamp()
+      and p.active and p.role='client' and u.email_confirmed_at is not null
+      and not coalesce(u.is_anonymous,false)`;
+  if (!row) return unavailable;
+  const next = nextPath(row.next_path);
+  const remainingMs = Math.min(Number(row.remaining_ms), REGISTRATION_RECEIPT_SECONDS * 1000);
+  return remainingMs > 0 ? { track: false, next, remainingMs } : { track: false, next };
+}
+
 /** Atomic at-most-once permission, settled before external dispatch even when consent is refused. */
 export async function claimRegistrationReceipt(
   userId: string,
   receipt: string | undefined,
   consent: unknown,
+  choice?: 'accept',
 ): Promise<RegistrationClaim> {
   if (!validReceipt(receipt) || !z.uuid().safeParse(userId).success) return { ...noClaim };
   return database().begin(async (tx) => {
     const [row] = await tx`select a.next_path,a.settled_at,
         extract(epoch from a.activated_at)*1000 as activation_ms,
+        extract(epoch from a.receipt_issued_at)*1000 as issued_ms,
         extract(epoch from clock_timestamp())*1000 as now_ms,
         a.receipt_expires_at>clock_timestamp() as unexpired,
         (p.active and p.role='client' and u.email_confirmed_at is not null
@@ -123,7 +151,12 @@ export async function claimRegistrationReceipt(
     const track =
       row.unexpired === true &&
       row.account_active === true &&
-      registrationConsentAccepted(consent, Number(row.activation_ms), Number(row.now_ms));
+      registrationConsentAccepted(
+        consent,
+        Number(row.activation_ms),
+        Number(row.now_ms),
+        choice === 'accept' ? Number(row.issued_ms) : undefined,
+      );
     const decision = !row.unexpired ? 'expired' : track ? 'dispatch' : 'declined';
     await tx`update app_private.registration_activations set settled_at=clock_timestamp(),
       decision=${decision} where account_id=${userId}`;

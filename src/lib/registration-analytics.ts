@@ -3,12 +3,18 @@ import {
   CONSENT_STORAGE_KEY,
   GA4_MEASUREMENT_ID,
   getConsentRecord,
+  readConsent,
+  saveConsent,
   subscribeConsent,
   type ConsentRecord,
 } from './analytics-consent';
 import { PUBLIC_SITE_ORIGIN } from './public-site';
 
 type Completion = { next: '/app' | '/app/requests' };
+export type RegistrationOffer = Completion & {
+  expiresAt: number;
+  choose: (choice: 'accept' | 'refuse' | 'skip') => Promise<Completion>;
+};
 type RegistrationWindow = Window & {
   dataLayer?: IArguments[];
   gtag?: (...args: unknown[]) => void;
@@ -28,7 +34,7 @@ const pageContext = {
   page_title: 'Écartéo — Inscription confirmée',
   page_referrer: '',
 };
-let completion: Promise<Completion> | null = null;
+let completion: Promise<Completion | RegistrationOffer> | null = null;
 
 function isCompletionPage(target: RegistrationWindow): boolean {
   return (
@@ -70,12 +76,16 @@ function clearAnalyticsCookies(target: RegistrationWindow): void {
   }
 }
 
-function runCompletion(target: RegistrationWindow): Promise<Completion> {
+function claimRegistration(
+  target: RegistrationWindow,
+  proof: Readonly<ConsentRecord> | null,
+  explicitAcceptance = false,
+  fallback: Completion['next'] = '/app',
+): Promise<Completion> {
   return new Promise((resolve) => {
-    const proof = getConsentRecord();
     const abort = new AbortController();
     const deadline = Date.now() + maximumWaitMs;
-    let next: Completion['next'] = '/app';
+    let next = fallback;
     let finished = false;
     let withdrawn = false;
     let loaded = false;
@@ -212,7 +222,7 @@ function runCompletion(target: RegistrationWindow): Promise<Completion> {
           credentials: 'same-origin',
           cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ consent: proof }),
+          body: JSON.stringify({ consent: proof, ...(explicitAcceptance && { choice: 'accept' }) }),
           signal: abort.signal,
         }),
       )
@@ -237,10 +247,72 @@ function runCompletion(target: RegistrationWindow): Promise<Completion> {
   });
 }
 
+// A clean URL alone isn't evidence of a signup. Only the server can check
+// the current account and its HttpOnly receipt without spending it.
+async function requestChoice(target: RegistrationWindow): Promise<Completion | RegistrationOffer> {
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), maximumWaitMs);
+  try {
+    const response = await target.fetch('/api/analytics/registration', {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'offer' }),
+      signal: controller.signal,
+    });
+    if (!response.ok) return { next: '/app' };
+    const data = await response.json();
+    const next = data?.next === '/app/requests' ? '/app/requests' : '/app';
+    if (
+      data?.track !== false ||
+      !Number.isSafeInteger(data.remainingMs) ||
+      data.remainingMs <= 0 ||
+      data.remainingMs > 600_000
+    )
+      return { next };
+
+    // Use request start as the conservative lower bound. The database enforces
+    // the actual expiry and serializes claims from multiple tabs.
+    const expiresAt = started + data.remainingMs;
+    let pending: Promise<Completion> | undefined;
+    const offer: RegistrationOffer = {
+      next,
+      expiresAt,
+      choose(choice) {
+        if (pending) return pending;
+        // A sibling verification tab may be submitting this receipt right now.
+        // Never race its explicit choice with an automatic decline.
+        if (readConsent() !== null) {
+          pending = Promise.resolve({ next });
+          completion = pending;
+          return pending;
+        }
+        const fresh = choice !== 'skip' && Date.now() < expiresAt;
+        if (fresh) saveConsent(choice === 'accept');
+        const proof = fresh ? getConsentRecord() : null;
+        pending = claimRegistration(target, proof, fresh && choice === 'accept', next);
+        completion = pending;
+        return pending;
+      },
+    };
+    return expiresAt > Date.now() && readConsent() === null ? offer : offer.choose('skip');
+  } catch {
+    return { next: '/app' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** One coordinator per document prevents StrictMode/remounts from consuming the receipt twice. */
-export function completeRegistration(): Promise<Completion> {
+export function completeRegistration(): Promise<Completion | RegistrationOffer> {
   if (typeof window === 'undefined') return Promise.resolve({ next: '/app' });
   if (window.location.pathname !== completionPath) return Promise.resolve({ next: '/app' });
-  completion ??= runCompletion(window as RegistrationWindow);
+  const target = window as RegistrationWindow;
+  completion ??=
+    readConsent() === null && !target.location.search && !target.location.hash
+      ? requestChoice(target)
+      : claimRegistration(target, getConsentRecord());
   return completion;
 }

@@ -311,6 +311,50 @@
   opacity: 0.6;
   cursor: wait;
 }
+.registrationConsent {
+  display: grid;
+  gap: 14px;
+  color: #181b52;
+}
+.registrationConsent h2 {
+  margin: 0;
+  font-size: 19px;
+  line-height: 1.3;
+}
+.registrationConsent p {
+  margin: 0;
+  color: #454d69;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.registrationConsent a {
+  color: #006a70;
+  text-underline-offset: 3px;
+}
+.registrationChoices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 6px;
+}
+.registrationChoices button {
+  min-height: 48px;
+  padding: 10px 6px;
+  border: 1px solid currentColor;
+  background: #fff;
+  border-radius: 8px;
+  color: #181b52;
+  font: 600 15px var(--f-body);
+  cursor: pointer;
+}
+.registrationChoices button:hover {
+  background: #e7f8f8;
+}
+.registrationConsent .textButton {
+  min-height: 44px;
+  color: inherit;
+  text-underline-offset: 4px;
+}
 .page :is(a, button, input):focus-visible {
   outline: 3px solid #0a8589;
   outline-offset: 4px;

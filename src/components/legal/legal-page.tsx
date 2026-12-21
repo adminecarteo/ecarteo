@@ -20,7 +20,7 @@ export function LegalPage({ kind, publisher }: { kind: LegalPageKind; publisher:
           <p>{content.description}</p>
           <p className={styles.updated}>
             {kind === 'privacy'
-              ? copy('Version du 9 décembre 2026', 'Version dated 9 December 2026')
+              ? copy('Version du 21 décembre 2026', 'Version dated 21 December 2026')
               : copy('Version du 20 novembre 2026', 'Version dated 20 November 2026')}
           </p>
         </header>

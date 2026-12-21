@@ -117,13 +117,78 @@ describe('registration completion analytics', () => {
       await expect(registration.completeRegistration()).resolves.toEqual({ next: '/app/requests' });
       expect(page.window.fetch).toHaveBeenCalledExactlyOnceWith(
         '/api/analytics/registration',
-        expect.objectContaining({ body: JSON.stringify({ consent: null }) }),
+        expect.objectContaining({
+          body: JSON.stringify(analytics ? { action: 'offer' } : { consent: null }),
+        }),
       );
       // Even an unexpected positive server response cannot revive an earlier grant.
       expect(page.scripts).toHaveLength(0);
       expect(page.analyticsEvents()).toHaveLength(0);
     },
   );
+
+  async function freshBrowser(page: ReturnType<typeof fixture>) {
+    page.window.fetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ track: false, next: '/app/requests', remainingMs: 120_000 }),
+    });
+    const first = registration.completeRegistration();
+    expect(registration.completeRegistration()).toBe(first);
+    const offer = await first;
+    if (!('choose' in offer)) throw new Error('Missing verification consent offer');
+    expect(page.window.fetch).toHaveBeenCalledExactlyOnceWith(
+      '/api/analytics/registration',
+      expect.objectContaining({ body: JSON.stringify({ action: 'offer' }) }),
+    );
+    expect(page.scripts).toHaveLength(0);
+    return offer;
+  }
+
+  it('waits for a fresh click, then shares one claim across double clicks and remounts', async () => {
+    const page = fixture();
+    const offer = await freshBrowser(page);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(page.analyticsEvents()).toHaveLength(0);
+    expect(consent.readConsent()).toBeNull();
+    const result = offer.choose('accept');
+    expect(offer.choose('accept')).toBe(result);
+    expect(registration.completeRegistration()).toBe(result);
+    await flushPromises();
+    expect(page.window.fetch).toHaveBeenCalledTimes(2);
+    expect(page.window.fetch).toHaveBeenLastCalledWith(
+      '/api/analytics/registration',
+      expect.objectContaining({
+        body: JSON.stringify({ consent: consent.getConsentRecord(), choice: 'accept' }),
+      }),
+    );
+    expect(consent.readConsent()).toBe('accepted');
+    page.scripts[0].onload?.();
+    expect(page.analyticsEvents().map((entry) => entry[1])).toEqual(['sign_up']);
+    finishEvent(page);
+    await expect(result).resolves.toEqual({ next: '/app/requests' });
+  });
+
+  it('does not race another tab’s acceptance with an automatic decline', async () => {
+    const page = fixture();
+    const offer = await freshBrowser(page);
+    accept(page);
+    await expect(offer.choose('skip')).resolves.toEqual({ next: '/app/requests' });
+    expect(page.window.fetch).toHaveBeenCalledOnce();
+    expect(page.scripts).toHaveLength(0);
+  });
+
+  it('ignores a stale click after the offer expires even if the server responds positively', async () => {
+    const page = fixture();
+    const offer = await freshBrowser(page);
+    await vi.advanceTimersByTimeAsync(120_001);
+    await expect(offer.choose('accept')).resolves.toEqual({ next: '/app/requests' });
+    expect(consent.readConsent()).toBeNull();
+    expect(page.window.fetch).toHaveBeenLastCalledWith(
+      '/api/analytics/registration',
+      expect.objectContaining({ body: JSON.stringify({ consent: null }) }),
+    );
+    expect(page.scripts).toHaveLength(0);
+  });
 
   it('is inert during SSR and on regular login, callback and app pages', async () => {
     await expect(registration.completeRegistration()).resolves.toEqual({ next: '/app' });
@@ -187,7 +252,7 @@ describe('registration completion analytics', () => {
   });
 
   it.each(['none', 'refused', 'expired', 'invalid'])(
-    'consumes the receipt without Google when consent is %s, even if backend returns track:true',
+    'does not load Google when consent is %s, even if backend returns track:true',
     async (choice) => {
       const page = fixture();
       if (choice === 'refused') consent.saveConsent(false);

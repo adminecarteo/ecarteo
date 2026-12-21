@@ -30,6 +30,7 @@ function gate(hold = false) {
 
 type FixtureOptions = {
   consent: ConsentRecord | null;
+  offerMs?: number;
   track?: boolean;
   holdClaim?: boolean;
   holdTag?: boolean;
@@ -47,6 +48,7 @@ async function registrationFixture(
   );
   const commands: unknown[][] = [];
   const claims: unknown[] = [];
+  let settled = false;
   const googleRequests: string[] = [];
   const unexpectedRequests: string[] = [];
   const problems: string[] = [];
@@ -108,11 +110,20 @@ async function registrationFixture(
     const url = new URL(request.url());
     if (url.origin === productionOrigin) {
       if (url.pathname === '/api/analytics/registration') {
-        claims.push(request.postDataJSON());
+        const body = request.postDataJSON();
+        claims.push(body);
         await claimGate.promise;
-        await route.fulfill({
-          json: { track: options.track !== false && claims.length === 1, next: '/app/requests' },
-        });
+        const next = '/app/requests';
+        if (body.action === 'offer') {
+          const remainingMs = settled ? 0 : options.offerMs;
+          await route.fulfill({ json: { track: false, next, remainingMs } });
+          return;
+        }
+        // Only a final claim consumes the activation. Some negative tests intentionally
+        // return an overly permissive response to exercise the browser's own guard.
+        const track = !settled && options.track !== false;
+        settled = true;
+        await route.fulfill({ json: { track, next } });
         return;
       }
       if (
@@ -218,6 +229,7 @@ test.describe('isolated confirmed-registration analytics', () => {
       await page.screenshot({ path: path.join(output, `completion-${width}.png`) });
       fixture.releaseClaim();
       await expect(page).toHaveURL(`${productionOrigin}/app/requests`);
+      expect(fixture.claims).toEqual([{ action: 'offer' }]);
       expect(fixture.googleRequests).toEqual([]);
     });
   }
@@ -258,27 +270,151 @@ test.describe('isolated confirmed-registration analytics', () => {
     expect(fixture.unexpectedRequests).toEqual([]);
   });
 
-  for (const choice of [
-    'absent',
-    'refused',
-    'expired',
-    'previous grant',
-    'previous refusal',
+  for (const [choice, width, english] of [
+    ['accept', 390, false],
+    ['refuse', 1440, true],
+    ['skip', 320, false],
   ] as const) {
-    test(`${choice} consent never loads Google, even if a stale claim says track`, async ({
+    test(`verification in another browser: ${choice} at ${width}px`, async ({
+      browser,
       page,
       context,
       baseURL,
     }) => {
-      const record =
-        choice === 'absent'
-          ? null
-          : consent(choice !== 'refused' && choice !== 'previous refusal', choice === 'expired');
-      if (record && choice.startsWith('previous')) record.version = 1;
-      const fixture = await registrationFixture(context, baseURL!, { consent: record });
+      // Only the browser that opens the verification link receives an activation receipt.
+      const signup = await registrationFixture(context, baseURL!, { consent: null, track: false });
+      await page.goto(productionOrigin);
+      await page.getByRole('button', { name: 'Accepter', exact: true }).click();
+      await expect
+        .poll(() => events(signup.commands).map((entry) => entry[1]))
+        .toEqual(['page_view']);
+      await page.goto(`${productionOrigin}/signup`);
+      const accepted = await page.evaluate(
+        (key) => JSON.parse(localStorage.getItem(key)!),
+        consentKey,
+      );
+      expect(accepted).toMatchObject({ version: 2, analytics: true });
+      expect(signup.claims).toEqual([]);
+
+      const fresh = await browser.newContext({
+        viewport: { width, height: width === 320 ? 568 : 900 },
+      });
+      try {
+        const emailPage = await fresh.newPage();
+        const verification = await registrationFixture(fresh, baseURL!, {
+          consent: null,
+          offerMs: 120_000,
+          track: choice === 'accept',
+        });
+        // Start at the clean redirect after successful verification, without copying browser state.
+        await emailPage.goto(`${productionOrigin}/registration-complete`);
+        if (english) await emailPage.getByRole('button', { name: 'EN — English' }).click();
+        const buttons = {
+          accept: english ? 'Accept' : 'Accepter',
+          refuse: english ? 'Refuse' : 'Refuser',
+          skip: english ? 'Continue without choosing' : 'Continuer sans choisir',
+        };
+        for (const name of Object.values(buttons))
+          await expect(emailPage.getByRole('button', { name, exact: true })).toBeVisible();
+        await expect(emailPage.locator('main a[href="/confidentialite"]')).toBeVisible();
+        await emailPage.evaluate(() => document.fonts.ready);
+        expect(
+          await emailPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+        ).toBe(true);
+        const output = path.join(tmpdir(), 'ecarteo-registration-qa');
+        await mkdir(output, { recursive: true });
+        await emailPage.screenshot({
+          path: path.join(output, `choice-${width}.png`),
+          fullPage: true,
+        });
+        expect(verification.claims).toEqual([{ action: 'offer' }]);
+        expect(verification.googleRequests).toEqual([]);
+        expect(await emailPage.evaluate((key) => localStorage.getItem(key), consentKey)).toBeNull();
+
+        await emailPage.getByRole('button', { name: buttons[choice], exact: true }).click();
+        await expect(emailPage).toHaveURL(`${productionOrigin}/app/requests`);
+        const saved = await emailPage.evaluate(
+          (key) => JSON.parse(localStorage.getItem(key) ?? 'null'),
+          consentKey,
+        );
+        if (choice === 'skip') expect(saved).toBeNull();
+        else expect(saved).toMatchObject({ version: 2, analytics: choice === 'accept' });
+        expect(verification.claims).toEqual([
+          { action: 'offer' },
+          choice === 'accept' ? { consent: saved, choice: 'accept' } : { consent: saved },
+        ]);
+
+        await emailPage.goto(`${productionOrigin}/registration-complete`);
+        await expect(emailPage).toHaveURL(`${productionOrigin}/app/requests`);
+        expect(events(verification.commands)).toEqual(
+          choice === 'accept'
+            ? [
+                [
+                  'event',
+                  'sign_up',
+                  expect.objectContaining({
+                    method: 'email',
+                    send_to: measurementId,
+                    page_location: `${productionOrigin}/registration-complete`,
+                    page_referrer: '',
+                  }),
+                ],
+              ]
+            : [],
+        );
+        expect(verification.googleRequests).toHaveLength(choice === 'accept' ? 1 : 0);
+        expect(verification.unexpectedRequests).toEqual([]);
+        expect(verification.problems).toEqual([]);
+      } finally {
+        await fresh.close();
+      }
+
       await page.goto(`${productionOrigin}/registration-complete`);
       await expect(page).toHaveURL(`${productionOrigin}/app/requests`);
-      expect(fixture.claims).toEqual([{ consent: choice === 'refused' ? record : null }]);
+      expect(signup.claims).toEqual([{ consent: accepted }]);
+      expect(events(signup.commands).map((entry) => entry[1])).toEqual(['page_view']);
+      expect(signup.unexpectedRequests).toEqual([]);
+      expect(signup.problems).toEqual([]);
+    });
+  }
+
+  for (const choice of ['absent', 'expired', 'previous grant'] as const) {
+    test(`${choice} consent requires a new decision and timing out sends no analytics`, async ({
+      page,
+      context,
+      baseURL,
+    }) => {
+      const record = choice === 'absent' ? null : consent(true, choice === 'expired');
+      if (record && choice === 'previous grant') record.version = 1;
+      const fixture = await registrationFixture(context, baseURL!, {
+        consent: record,
+        offerMs: 1500,
+      });
+      await page.goto(`${productionOrigin}/registration-complete`);
+      await expect(page.getByRole('button', { name: 'Accepter', exact: true })).toBeVisible();
+      expect(fixture.claims).toEqual([{ action: 'offer' }]);
+      await expect(page).toHaveURL(`${productionOrigin}/app/requests`);
+      expect(fixture.claims).toEqual([{ action: 'offer' }, { consent: null }]);
+      expect(fixture.googleRequests).toEqual([]);
+      expect(events(fixture.commands)).toEqual([]);
+      expect(fixture.unexpectedRequests).toEqual([]);
+    });
+  }
+
+  for (const version of [1, 2] as const) {
+    test(`version ${version} refusal bypasses the offer and blocks a stale tracking response`, async ({
+      page,
+      context,
+      baseURL,
+    }) => {
+      const record = { ...consent(false), version };
+      const fixture = await registrationFixture(context, baseURL!, {
+        consent: record,
+        offerMs: 120_000,
+      });
+      await page.goto(`${productionOrigin}/registration-complete`);
+      await expect(page).toHaveURL(`${productionOrigin}/app/requests`);
+      expect(fixture.claims).toEqual([{ consent: version === 2 ? record : null }]);
       expect(fixture.googleRequests).toEqual([]);
       expect(events(fixture.commands)).toEqual([]);
       expect(fixture.unexpectedRequests).toEqual([]);
@@ -439,13 +575,23 @@ test.describe('actual local activation receipt', () => {
       expect(link.origin).toBe(baseURL);
       expect(link.searchParams.get('type')).toBe('signup');
       await page.goto(link.href);
-      await expect.poll(() => claimResults.length).toBe(1);
-      expect(claimResults[0]).toEqual({
+      if (choice === 'previous grant') {
+        const skip = page.getByRole('button', { name: 'Continuer sans choisir', exact: true });
+        await expect(skip).toBeVisible();
+        expect(claimResults).toEqual([
+          { status: 200, body: { track: false, next: '/app', remainingMs: expect.any(Number) } },
+        ]);
+        expect(googleRequests).toEqual([]);
+        await skip.click();
+      }
+      const initialRequests = choice === 'previous grant' ? 2 : 1;
+      await expect.poll(() => claimResults.length).toBe(initialRequests);
+      expect(claimResults.at(-1)).toEqual({
         status: 200,
         body: { track: choice === 'accepted', next: '/app' },
       });
       await expect(page).toHaveURL(`${baseURL}/app`);
-      expect(claimCount).toBe(1);
+      expect(claimCount).toBe(initialRequests);
       expect(googleRequests).toEqual([]); // Localhost never sends production analytics.
       if (choice !== 'accepted') {
         const savedAt = Date.now();
@@ -458,10 +604,10 @@ test.describe('actual local activation receipt', () => {
         );
       }
       await page.goto('/registration-complete');
-      await expect.poll(() => claimResults.length).toBe(2);
-      expect(claimResults[1].body).toMatchObject({ track: false });
+      await expect.poll(() => claimResults.length).toBe(initialRequests + 1);
+      expect(claimResults.at(-1)?.body).toMatchObject({ track: false });
       await expect(page).toHaveURL(`${baseURL}/app`);
-      expect(claimCount).toBe(2);
+      expect(claimCount).toBe(initialRequests + 1);
       await page.reload();
       await expect(page).toHaveURL(`${baseURL}/app`);
       await page.goto(link.href);
@@ -470,7 +616,7 @@ test.describe('actual local activation receipt', () => {
       await page.getByLabel('Mot de passe', { exact: true }).fill(password);
       await page.getByRole('button', { name: 'Se connecter', exact: true }).click();
       await expect(page).toHaveURL(`${baseURL}/app`);
-      expect(claimCount).toBe(2);
+      expect(claimCount).toBe(initialRequests + 1);
       expect(googleRequests).toEqual([]);
     });
   }

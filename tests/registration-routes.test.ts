@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   requireUser: vi.fn(),
   begin: vi.fn(),
   issue: vi.fn(),
+  offer: vi.fn(),
   claim: vi.fn(),
   read: vi.fn(),
   clear: vi.fn(),
@@ -18,6 +19,7 @@ vi.mock('@/server/config', () => ({ siteOrigin: () => 'https://ecarteo.fr' }));
 vi.mock('@/server/registration-analytics', () => ({
   beginRegistrationVerification: mocks.begin,
   issueRegistrationReceipt: mocks.issue,
+  offerRegistrationConsent: mocks.offer,
   claimRegistrationReceipt: mocks.claim,
   readRegistrationReceipt: mocks.read,
   clearRegistrationReceipt: mocks.clear,
@@ -38,6 +40,7 @@ beforeEach(() => {
   mocks.begin.mockResolvedValue(verificationTime);
   mocks.issue.mockResolvedValue(true);
   mocks.read.mockResolvedValue('opaque-http-only-receipt');
+  mocks.offer.mockResolvedValue({ track: false, next: '/app/requests', remainingMs: 456_789 });
   mocks.claim.mockResolvedValue({ track: true, next: '/app/requests' });
 });
 
@@ -117,6 +120,52 @@ const request = (body: unknown, origin = 'https://ecarteo.fr') =>
   });
 
 describe('registration analytics claim endpoint', () => {
+  it('checks a pending receipt without spending or touching it until the visitor chooses', async () => {
+    const response = await POST(request({ action: 'offer' }));
+    expect(await response.json()).toEqual({
+      track: false,
+      next: '/app/requests',
+      remainingMs: 456_789,
+    });
+    expect(response.headers.get('Cache-Control')).toContain('no-store');
+    expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
+    expect(mocks.offer).toHaveBeenCalledWith(user.id, 'opaque-http-only-receipt');
+    expect(mocks.claim).not.toHaveBeenCalled();
+    expect(mocks.clear).not.toHaveBeenCalled();
+
+    const consent = { version: 2, analytics: true, savedAt: 1, expiresAt: 2 };
+    const accepted = await POST(request({ consent, choice: 'accept' }));
+    expect(await accepted.json()).toEqual({ track: true, next: '/app/requests' });
+    expect(mocks.claim).toHaveBeenCalledWith(
+      user.id,
+      'opaque-http-only-receipt',
+      consent,
+      'accept',
+    );
+    expect(mocks.clear).toHaveBeenCalledOnce();
+  });
+
+  it.each(['missing', 'auth', 'database'])(
+    'does not offer consent when receipt verification fails: %s',
+    async (failure) => {
+      if (failure === 'missing') mocks.read.mockResolvedValue(undefined);
+      if (failure === 'auth') mocks.requireUser.mockRejectedValue(new Error('invalid session'));
+      if (failure === 'database') mocks.offer.mockRejectedValue(new Error('unavailable'));
+      const response = await POST(request({ action: 'offer' }));
+      expect(await response.json()).toEqual({ track: false, next: '/app' });
+      expect(mocks.claim).not.toHaveBeenCalled();
+      expect(mocks.clear).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects a foreign offer before inspecting the receipt', async () => {
+    const response = await POST(request({ action: 'offer' }, 'https://foreign.example.test'));
+    expect(response.status).toBe(403);
+    expect(mocks.read).not.toHaveBeenCalled();
+    expect(mocks.offer).not.toHaveBeenCalled();
+    expect(mocks.clear).not.toHaveBeenCalled();
+  });
+
   it('returns only dispatch permission and a safe next path, then clears the receipt', async () => {
     const consent = { version: 2, analytics: true, savedAt: 1, expiresAt: 2 };
     const response = await POST(request({ consent }));
@@ -144,16 +193,22 @@ describe('registration analytics claim endpoint', () => {
     expect(mocks.clear).toHaveBeenCalledOnce();
   });
 
-  it.each([{}, { unexpected: 'form contents' }, { text: 'x'.repeat(2_000) }])(
-    'settles missing, malformed or oversized consent as refusal',
-    async (body) => {
-      mocks.claim.mockResolvedValue({ track: false, next: '/app' });
-      const response = await POST(request(body));
-      expect(mocks.claim).toHaveBeenCalledWith(user.id, 'opaque-http-only-receipt', null);
-      expect(await response.json()).toEqual({ track: false, next: '/app' });
-      expect(mocks.clear).toHaveBeenCalledOnce();
-    },
-  );
+  it.each([
+    {},
+    { unexpected: 'form contents' },
+    { text: 'x'.repeat(2_000) },
+    { action: 'offer', consent: { analytics: true } },
+    { choice: 'accept' },
+    { choice: 'other', consent: { analytics: true } },
+    { choice: 'accept', consent: { analytics: true }, remainingMs: 123 },
+  ])('settles missing, malformed or oversized consent as refusal', async (body) => {
+    mocks.claim.mockResolvedValue({ track: false, next: '/app' });
+    const response = await POST(request(body));
+    expect(mocks.offer).not.toHaveBeenCalled();
+    expect(mocks.claim).toHaveBeenCalledWith(user.id, 'opaque-http-only-receipt', null);
+    expect(await response.json()).toEqual({ track: false, next: '/app' });
+    expect(mocks.clear).toHaveBeenCalledOnce();
+  });
 
   it('direct entry without a receipt does not perform an auth or analytics claim', async () => {
     mocks.read.mockResolvedValue(undefined);
