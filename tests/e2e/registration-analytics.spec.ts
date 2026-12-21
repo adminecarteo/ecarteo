@@ -116,7 +116,9 @@ async function registrationFixture(
         const next = '/app/requests';
         if (body.action === 'offer') {
           const remainingMs = settled ? 0 : options.offerMs;
-          await route.fulfill({ json: { track: false, next, remainingMs } });
+          await route.fulfill({
+            json: { track: false, next, remainingMs, serverTimeMs: Date.now() },
+          });
           return;
         }
         // Only a final claim consumes the activation. Some negative tests intentionally
@@ -341,7 +343,12 @@ test.describe('isolated confirmed-registration analytics', () => {
         else expect(saved).toMatchObject({ version: 2, analytics: choice === 'accept' });
         expect(verification.claims).toEqual([
           { action: 'offer' },
-          choice === 'accept' ? { consent: saved, choice: 'accept' } : { consent: saved },
+          choice === 'accept'
+            ? {
+                consent: { ...saved, savedAt: expect.any(Number), expiresAt: expect.any(Number) },
+                choice: 'accept',
+              }
+            : { consent: saved },
         ]);
 
         await emailPage.goto(`${productionOrigin}/registration-complete`);
@@ -579,7 +586,15 @@ test.describe('actual local activation receipt', () => {
         const skip = page.getByRole('button', { name: 'Continuer sans choisir', exact: true });
         await expect(skip).toBeVisible();
         expect(claimResults).toEqual([
-          { status: 200, body: { track: false, next: '/app', remainingMs: expect.any(Number) } },
+          {
+            status: 200,
+            body: {
+              track: false,
+              next: '/app',
+              remainingMs: expect.any(Number),
+              serverTimeMs: expect.any(Number),
+            },
+          },
         ]);
         expect(googleRequests).toEqual([]);
         await skip.click();

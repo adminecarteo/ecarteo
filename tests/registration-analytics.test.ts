@@ -127,10 +127,15 @@ describe('registration completion analytics', () => {
     },
   );
 
-  async function freshBrowser(page: ReturnType<typeof fixture>) {
+  async function freshBrowser(page: ReturnType<typeof fixture>, serverTimeMs = Date.now()) {
     page.window.fetch.mockResolvedValueOnce({
       ok: true,
-      json: async () => ({ track: false, next: '/app/requests', remainingMs: 120_000 }),
+      json: async () => ({
+        track: false,
+        next: '/app/requests',
+        remainingMs: 120_000,
+        serverTimeMs,
+      }),
     });
     const first = registration.completeRegistration();
     expect(registration.completeRegistration()).toBe(first);
@@ -166,6 +171,30 @@ describe('registration completion analytics', () => {
     expect(page.analyticsEvents().map((entry) => entry[1])).toEqual(['sign_up']);
     finishEvent(page);
     await expect(result).resolves.toEqual({ next: '/app/requests' });
+  });
+
+  it.each([-300_000, 300_000])('honors fresh consent despite %i ms of clock skew', async (skew) => {
+    const page = fixture();
+    const serverTimeMs = Date.now() + skew;
+    const offer = await freshBrowser(page, serverTimeMs);
+    await vi.advanceTimersByTimeAsync(1200);
+    const result = offer.choose('accept');
+    await flushPromises();
+    const record = consent.getConsentRecord();
+    expect(record?.savedAt).toBe(Date.now());
+    const savedAt = serverTimeMs + 1200;
+    expect(page.window.fetch).toHaveBeenLastCalledWith(
+      '/api/analytics/registration',
+      expect.objectContaining({
+        body: JSON.stringify({
+          consent: { ...record, savedAt, expiresAt: savedAt + consent.CONSENT_LIFETIME_MS },
+          choice: 'accept',
+        }),
+      }),
+    );
+    page.scripts[0].onload?.();
+    finishEvent(page);
+    await result;
   });
 
   it('does not race another tab’s acceptance with an automatic decline', async () => {

@@ -79,7 +79,7 @@ function clearAnalyticsCookies(target: RegistrationWindow): void {
 function claimRegistration(
   target: RegistrationWindow,
   proof: Readonly<ConsentRecord> | null,
-  explicitAcceptance = false,
+  acceptedAtServerMs?: number,
   fallback: Completion['next'] = '/app',
 ): Promise<Completion> {
   return new Promise((resolve) => {
@@ -213,6 +213,19 @@ function claimRegistration(
       );
     }
 
+    // Keep the original browser proof for withdrawal/expiry checks. Only a
+    // fresh click can be expressed on the receipt's database clock.
+    const body =
+      acceptedAtServerMs !== undefined && proof?.analytics
+        ? {
+            consent: {
+              ...proof,
+              savedAt: acceptedAtServerMs,
+              expiresAt: acceptedAtServerMs + CONSENT_LIFETIME_MS,
+            },
+            choice: 'accept',
+          }
+        : { consent: proof };
     // The server consumes a one-use, HttpOnly signup receipt even when consent
     // is absent. Neither a normal login nor a later grant can replay this event.
     void Promise.resolve()
@@ -222,7 +235,7 @@ function claimRegistration(
           credentials: 'same-origin',
           cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ consent: proof, ...(explicitAcceptance && { choice: 'accept' }) }),
+          body: JSON.stringify(body),
           signal: abort.signal,
         }),
       )
@@ -267,6 +280,8 @@ async function requestChoice(target: RegistrationWindow): Promise<Completion | R
     const next = data?.next === '/app/requests' ? '/app/requests' : '/app';
     if (
       data?.track !== false ||
+      !Number.isSafeInteger(data.serverTimeMs) ||
+      data.serverTimeMs <= 0 ||
       !Number.isSafeInteger(data.remainingMs) ||
       data.remainingMs <= 0 ||
       data.remainingMs > 600_000
@@ -276,6 +291,7 @@ async function requestChoice(target: RegistrationWindow): Promise<Completion | R
     // Use request start as the conservative lower bound. The database enforces
     // the actual expiry and serializes claims from multiple tabs.
     const expiresAt = started + data.remainingMs;
+    const received = performance.now();
     let pending: Promise<Completion> | undefined;
     const offer: RegistrationOffer = {
       next,
@@ -292,7 +308,13 @@ async function requestChoice(target: RegistrationWindow): Promise<Completion | R
         const fresh = choice !== 'skip' && Date.now() < expiresAt;
         if (fresh) saveConsent(choice === 'accept');
         const proof = fresh ? getConsentRecord() : null;
-        pending = claimRegistration(target, proof, fresh && choice === 'accept', next);
+        // Device clocks can be ahead of or behind the database. Elapsed time
+        // since this offer gives a conservative timestamp within its window.
+        const acceptedAt =
+          fresh && choice === 'accept'
+            ? data.serverTimeMs + Math.floor(performance.now() - received)
+            : undefined;
+        pending = claimRegistration(target, proof, acceptedAt, next);
         completion = pending;
         return pending;
       },

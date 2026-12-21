@@ -170,7 +170,12 @@ describe.skipIf(!testUrl).sequential('registration activation ledger (local Post
           receipt_expires_at=clock_timestamp()+interval '570 seconds'
       where account_id=${id}`;
     const first = await offerRegistrationConsent(id, receipt);
-    expect(first).toEqual({ track: false, next: '/app/requests', remainingMs: expect.any(Number) });
+    expect(first).toEqual({
+      track: false,
+      next: '/app/requests',
+      remainingMs: expect.any(Number),
+      serverTimeMs: expect.any(Number),
+    });
     expect(first.remainingMs).toBeGreaterThan(0);
     expect(first.remainingMs).toBeLessThanOrEqual(570_000);
     const second = await offerRegistrationConsent(id, receipt);
@@ -178,7 +183,7 @@ describe.skipIf(!testUrl).sequential('registration activation ledger (local Post
     const [before] =
       await db`select decision,settled_at from app_private.registration_activations where account_id=${id}`;
     expect(before).toMatchObject({ decision: null, settled_at: null });
-    const choice = consent(Date.now() - 1000);
+    const choice = consent(first.serverTimeMs!);
     const claims = await Promise.all(
       Array.from({ length: 10 }, () => claimRegistrationReceipt(id, receipt, choice, 'accept')),
     );

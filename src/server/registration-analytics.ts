@@ -17,7 +17,12 @@ const consentSchema = z
   .strict();
 export type RegistrationNext = '/app' | '/app/requests';
 export type RegistrationClaim = { track: boolean; next: RegistrationNext };
-export type RegistrationOffer = { track: false; next: RegistrationNext; remainingMs?: number };
+export type RegistrationOffer = {
+  track: false;
+  next: RegistrationNext;
+  remainingMs?: number;
+  serverTimeMs?: number;
+};
 const noClaim: RegistrationClaim = { track: false, next: '/app' };
 const receiptHash = (receipt: string) => createHash('sha256').update(receipt).digest('hex');
 const validReceipt = (receipt: string | undefined): receipt is string =>
@@ -112,6 +117,7 @@ export async function offerRegistrationConsent(
   const unavailable: RegistrationOffer = { track: false, next: '/app' };
   if (!validReceipt(receipt) || !z.uuid().safeParse(userId).success) return unavailable;
   const [row] = await database()`select a.next_path,
+      floor(extract(epoch from clock_timestamp()) * 1000) as server_time_ms,
       floor(extract(epoch from (a.receipt_expires_at - clock_timestamp())) * 1000) as remaining_ms
     from app_private.registration_activations a
     join public.profiles p on p.id=a.account_id join auth.users u on u.id=a.account_id
@@ -122,7 +128,9 @@ export async function offerRegistrationConsent(
   if (!row) return unavailable;
   const next = nextPath(row.next_path);
   const remainingMs = Math.min(Number(row.remaining_ms), REGISTRATION_RECEIPT_SECONDS * 1000);
-  return remainingMs > 0 ? { track: false, next, remainingMs } : { track: false, next };
+  return remainingMs > 0
+    ? { track: false, next, remainingMs, serverTimeMs: Number(row.server_time_ms) }
+    : { track: false, next };
 }
 
 /** Atomic at-most-once permission, settled before external dispatch even when consent is refused. */
