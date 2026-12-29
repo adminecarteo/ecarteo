@@ -6,11 +6,12 @@ The permanent public address is **https://ecarteo.fr/**. Marketing pages and the
 
 The production [static marketing build](../static-marketing/README.md) generates `/robots.txt` and `/sitemap.xml` at build time. The Next application retains equivalent runtime discovery routes for fullstack deployments. Public indexing is enabled only with production mode, `APP_URL=https://ecarteo.fr` (an optional trailing slash is accepted), and a deployment target other than `backend`. Staging and local deployments return `Disallow: /`, an empty sitemap and `noindex` on public pages.
 
-The production sitemap contains these canonical URLs:
+The production sitemap contains the following canonical URLs.
 
 - `https://ecarteo.fr/`
 - `https://ecarteo.fr/methode`
 - `https://ecarteo.fr/offres`
+- `https://ecarteo.fr/audit-hotellerie`
 - `https://ecarteo.fr/mentions-legales`
 - `https://ecarteo.fr/confidentialite`
 - `https://ecarteo.fr/conditions`
@@ -23,7 +24,7 @@ The application's production robots response allows public pages and assets, exc
 
 Render automatically returns a blocking robots response while a Free **web service** is asleep. A `/robots.txt` request neither reaches that web service nor wakes it. This is documented in [Render's Free service limitations](https://render.com/docs/free#automatic-robotstxt-responses). Production public discovery is now served from a separate static site; authentication and the audit application still use the Free backend and can have cold starts.
 
-The owner selected a free static marketing frontend; no compute upgrade or artificial keepalive was introduced. On 23 November at **14:05:11 UTC**, the static preview served all six public pages, robots, sitemap and 78 assets while the staging backend had no running instance both before and after the checks. Root and `www` moved to that static service at **14:26:58 UTC**; normal HTTPS checks passed at **14:28:43 UTC**. Production's six pages and crawl files now return the static artifact, with public crawling allowed and no preview noindex header. The production backend remained active during final observation, so an additional actual production sleep-state measurement is not claimed. See the [deployment evidence and remaining checks](STATIC-MARKETING-DEPLOYMENT.md).
+The owner selected a free static marketing frontend; no compute upgrade or artificial keepalive was introduced. On 23 November at **14:05:11 UTC**, the static preview served all six public pages, robots, sitemap and 78 assets while the staging backend had no running instance both before and after the checks. Root and `www` moved to that static service at **14:26:58 UTC**; normal HTTPS checks passed at **14:28:43 UTC**. Production's public pages and crawl files use the static artifact, with public crawling allowed and no preview noindex header. The production backend remained active during final observation, so an additional actual production sleep-state measurement is not claimed. See the [deployment evidence and remaining checks](STATIC-MARKETING-DEPLOYMENT.md).
 
 The manager still needs to update the `www` CNAME to `ecarteo-public-preview.onrender.com`, preserving the apex A record `216.24.57.1`. Cached HTTP apex/www and HTTPS `www` homepage redirects drop query strings. HTTPS `www` temporarily passed after redeployment, but the issue recurred at **14:59:32 UTC**. Canonical `https://ecarteo.fr/` links avoid these redirects and retain their query. This is a separate [provider redirect-cache issue](RENDER-HTTP-REDIRECT-SUPPORT.md), not a robots or authentication failure.
 
@@ -48,6 +49,6 @@ Search Console ownership verification and submission are not performed by the ap
 
 The SEO unit tests cover public/private discovery, exact canonical URLs, preview rejection and runtime configuration. The production build was also started twice with different `APP_URL` values supplied **after** build: production returned six sitemap URLs and indexable marketing metadata, while staging returned a blocking robots response, an empty sitemap and `noindex`. Login and signup remained `noindex` in both cases.
 
-Before accepting a deployment, check robots, sitemap XML, all six public pages and their canonical/robots metadata on the live service. Verify staging separately, and distinguish the application's active response from Render's sleeping-service response.
+Before accepting a deployment, check robots, sitemap XML, all public pages and their canonical/robots metadata on the live service. Verify staging separately, and distinguish the application's active response from Render's sleeping-service response.
 
 Application commit `3394ae6` passed these hosted checks on 23 November 2026: staging at **10:45:11 UTC** and production at **10:53:26 UTC**. The [handover](PRODUCTION-HANDOVER.md) records deployment IDs, CI and rollback. Sanitized response receipts are retained locally under `ecarteo-seo-20261123`.

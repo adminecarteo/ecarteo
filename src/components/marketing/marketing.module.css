@@ -334,6 +334,34 @@
   color: var(--marketing-muted);
 }
 
+.preview .exampleLink {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 10px 4px 0;
+  color: var(--marketing-teal-text);
+  font-size: 14px;
+  font-weight: 600;
+  text-wrap: balance;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.preview .exampleLink:hover {
+  color: var(--marketing-navy);
+}
+
+.preview .exampleLink:focus-visible {
+  outline-color: var(--marketing-teal-text);
+}
+
+.exampleLink svg {
+  width: 18px;
+  flex: none;
+}
+
 .section {
   padding: 38px 48px;
 }

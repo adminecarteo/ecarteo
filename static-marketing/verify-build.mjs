@@ -6,7 +6,15 @@ import path from 'node:path';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
 const output = path.join(project, 'out/marketing/public');
-const routes = ['/', '/methode', '/offres', '/mentions-legales', '/confidentialite', '/conditions'];
+const routes = [
+  '/',
+  '/methode',
+  '/offres',
+  '/audit-hotellerie',
+  '/mentions-legales',
+  '/confidentialite',
+  '/conditions',
+];
 const google = 'ecarteo_public_verification_example_2026';
 const privateSentinel = 'ecarteo_private_configuration_must_never_be_bundled';
 const cases = [
@@ -113,6 +121,6 @@ for (const scenario of cases) {
     }
   }
   console.log(
-    `PASS: ${scenario.name} — six complete pages, discovery rules, verification and isolated assets.`,
+    `PASS: ${scenario.name} — ${routes.length} complete pages, discovery rules, verification and isolated assets.`,
   );
 }

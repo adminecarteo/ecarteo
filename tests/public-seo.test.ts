@@ -24,11 +24,12 @@ describe('public search discovery', () => {
     expect((rules as { disallow: string[] }).disallow).not.toContain('/signup');
   });
 
-  it('lists only the six canonical public pages without auth URLs or fabricated dates', () => {
+  it('lists only canonical public pages without auth URLs or fabricated dates', () => {
     expect(sitemap()).toEqual([
       { url: 'https://ecarteo.fr/' },
       { url: 'https://ecarteo.fr/methode' },
       { url: 'https://ecarteo.fr/offres' },
+      { url: 'https://ecarteo.fr/audit-hotellerie' },
       { url: 'https://ecarteo.fr/mentions-legales' },
       { url: 'https://ecarteo.fr/confidentialite' },
       { url: 'https://ecarteo.fr/conditions' },
@@ -66,7 +67,7 @@ describe('public search discovery', () => {
     vi.stubEnv('APP_URL', '');
     expect(sitemap()).toHaveLength(0);
     vi.stubEnv('APP_URL', 'https://ecarteo.fr/');
-    expect(sitemap()).toHaveLength(6);
+    expect(sitemap()).toHaveLength(7);
     expect(robots().sitemap).toBe('https://ecarteo.fr/sitemap.xml');
   });
 

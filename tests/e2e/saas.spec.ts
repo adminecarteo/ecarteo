@@ -79,6 +79,7 @@ test('desktop and mobile layouts stay within the viewport', async ({ page }) => 
     '/',
     '/methode',
     '/offres',
+    '/audit-hotellerie',
     '/login',
     '/signup',
     '/forgot-password',

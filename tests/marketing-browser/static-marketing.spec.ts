@@ -20,6 +20,12 @@ const publicPages = [
     title: 'Our offers · Écartéo',
   },
   {
+    path: '/audit-hotellerie',
+    french: 'Audit du parcours client en hôtellerie',
+    english: 'Hotel customer journey audit',
+    title: 'Hotel customer journey audit – Écartéo',
+  },
+  {
     path: '/mentions-legales',
     french: 'Mentions légales',
     english: 'Legal notice',
@@ -66,7 +72,9 @@ async function expectNoOverflow(page: Page) {
 
 test.describe('public HTML before JavaScript', () => {
   test.use({ javaScriptEnabled: false });
-  test('all six pages contain their French heading, footer and canonical URL', async ({ page }) => {
+  test('all public pages contain their French heading, footer and canonical URL', async ({
+    page,
+  }) => {
     for (const entry of publicPages) {
       const response = await page.goto(entry.path);
       expect(response?.status()).toBe(200);
@@ -81,10 +89,51 @@ test.describe('public HTML before JavaScript', () => {
       );
     }
   });
+
+  test('the accessible-room example leads to the French hotel audit and its related pages', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    const example = page
+      .locator('main section')
+      .filter({ hasText: 'Réserver une chambre accessible' });
+    const link = example.getByRole('link', {
+      name: 'Découvrir l’audit du parcours client en hôtellerie',
+      exact: true,
+    });
+    await expect(link).toHaveAttribute('href', '/audit-hotellerie');
+    await page.evaluate(() => document.fonts.ready);
+    const retest = example.getByText('Une nouvelle demande reçoit une réponse en trois heures');
+    expect(await link.evaluate((node) => node.getBoundingClientRect().top)).toBeGreaterThanOrEqual(
+      await retest.evaluate((node) => node.getBoundingClientRect().bottom),
+    );
+    await link.click();
+    await expect(page).toHaveURL(/\/audit-hotellerie$/);
+    await expect(page).toHaveTitle('Audit du parcours client en hôtellerie – Écartéo');
+    await expect(page.locator('meta[name="description"]')).toHaveAttribute(
+      'content',
+      'Votre réception donne-t-elle les mêmes réponses par téléphone et par e-mail\u00a0? Comparez deux réponses à une demande de réservation avec Écartéo.',
+    );
+    const main = page.getByRole('main');
+    await expect(main).toContainText('Cas pratique fictif');
+    await expect(main).toContainText('Comment se déroule un appel mystère à l’hôtel ?');
+    await expect(main).toContainText('Que comprend l’Audit Flash ?');
+    await expect(main).not.toContainText('Demander un devis');
+    await expect(main.locator('form')).toHaveCount(0);
+    await expect(
+      main.getByRole('link', { name: 'Découvrir la méthode Écartéo', exact: true }),
+    ).toHaveAttribute('href', '/methode');
+    const offers = main.getByRole('link', { name: 'Voir les offres d’audit', exact: true });
+    await expect(offers).toHaveAttribute('href', '/offres');
+    await offers.click();
+    await expect(
+      page.getByRole('link', { name: 'Demander : Audit Flash', exact: true }),
+    ).toHaveAttribute('href', '/signup?offer=flash');
+  });
 });
 
 test.describe('hydrated static marketing', () => {
-  test('all six pages hydrate, translate their titles/footers and use only local marketing assets', async ({
+  test('all public pages hydrate, translate their titles/footers and use only local marketing assets', async ({
     page,
     context,
   }) => {
@@ -184,6 +233,46 @@ test.describe('hydrated static marketing', () => {
   });
 
   for (const width of [320, 390, 1280]) {
+    test(`hotel audit compares both channels without clipping at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto('/audit-hotellerie');
+      const table = page.getByRole('table');
+      const cells = table.locator('th, td');
+      await expect(cells).toHaveText([
+        'Point à vérifier',
+        'Par téléphone',
+        'Par e-mail',
+        'Retrait de la clé à minuit',
+        'Oui',
+        'Oui',
+        'Supplément',
+        'Aucun',
+        'Non précisé',
+        'Démarche à suivre',
+        'Préciser l’heure d’arrivée en réservant.',
+        'Non précisée',
+      ]);
+      for (const locale of ['fr', 'en'] as const) {
+        await selectLocale(page, locale);
+        await page.evaluate(() => document.fonts.ready);
+        await expect(cells).toHaveCount(12);
+        const clipped = await cells.evaluateAll((elements) =>
+          elements
+            .filter((cell) => {
+              const rect = cell.getBoundingClientRect();
+              return (
+                rect.width === 0 ||
+                rect.left < 0 ||
+                rect.right > innerWidth ||
+                cell.scrollWidth > cell.clientWidth
+              );
+            })
+            .map((cell) => cell.textContent),
+        );
+        expect(clipped).toEqual([]);
+      }
+    });
+
     test(`all public pages fit ${width}px and navigation remains usable in French/English`, async ({
       page,
     }) => {

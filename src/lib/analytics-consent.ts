@@ -27,6 +27,7 @@ const pageTitles: Record<PublicPagePath, string> = {
   '/': 'Écartéo — Accueil',
   '/methode': 'Écartéo — Méthode',
   '/offres': 'Écartéo — Offres',
+  '/audit-hotellerie': 'Écartéo — Hôtellerie',
   '/mentions-legales': 'Écartéo — Mentions légales',
   '/confidentialite': 'Écartéo — Confidentialité',
   '/conditions': 'Écartéo — Conditions',

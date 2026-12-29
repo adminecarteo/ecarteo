@@ -6,6 +6,7 @@ export const PUBLIC_PAGE_PATHS = [
   '/',
   '/methode',
   '/offres',
+  '/audit-hotellerie',
   '/mentions-legales',
   '/confidentialite',
   '/conditions',

@@ -1,0 +1,150 @@
+div.intro {
+  grid-template-columns: minmax(0, 0.82fr) minmax(0, 1fr);
+}
+
+.intro h1 {
+  text-wrap: balance;
+}
+
+.example {
+  padding: clamp(20px, 2vw, 28px);
+  color: var(--marketing-ink);
+  background: #fff;
+  border-radius: 13px;
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+.example h2 {
+  margin-bottom: 14px;
+  color: var(--marketing-ink);
+  font-size: clamp(22px, 2vw, 26px);
+  line-height: 1.2;
+  letter-spacing: -0.6px;
+}
+
+.example h2 + p,
+.method p {
+  color: var(--marketing-muted);
+}
+
+.example h2 + p strong {
+  color: var(--marketing-teal-text);
+}
+
+.example table + p {
+  text-wrap: balance;
+}
+
+.comparison {
+  width: 100%;
+  min-width: 0;
+  table-layout: fixed;
+  margin-block: 20px;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--marketing-line);
+  border-radius: 9px;
+  overflow: hidden;
+}
+
+.comparison th,
+.comparison td {
+  padding: 11px 12px;
+  font-size: 14px;
+  letter-spacing: normal;
+  text-transform: none;
+  line-height: 1.45;
+  vertical-align: top;
+  color: var(--marketing-ink);
+  border: 0;
+  overflow-wrap: anywhere;
+}
+
+.comparison thead th {
+  background: #dcf9fa;
+  color: var(--marketing-navy);
+}
+
+.comparison thead th:nth-child(2) {
+  width: 39%;
+}
+
+.comparison thead th:last-child {
+  width: 28%;
+}
+
+.comparison tbody :is(th, td) {
+  border-top: 1px solid var(--marketing-line);
+}
+
+.comparison tbody tr:nth-child(even) {
+  background: var(--marketing-light);
+}
+
+.example blockquote {
+  margin: 8px 0 0;
+  color: var(--marketing-muted);
+}
+
+.method p {
+  font-size: 16px;
+  line-height: 1.7;
+}
+
+.method a,
+.faq > a {
+  margin-top: 22px;
+  white-space: normal;
+  text-align: center;
+}
+
+.method a:hover {
+  background: var(--marketing-light);
+}
+
+@media (max-width: 980px) {
+  div.intro {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .intro h1 {
+    max-width: 24ch;
+  }
+  .intro > div > p {
+    max-width: 68ch;
+  }
+}
+
+@media (max-width: 540px) {
+  div.intro {
+    padding-inline: 16px;
+  }
+  .intro > div {
+    padding-inline: 6px;
+  }
+  .example {
+    padding: 18px 14px;
+  }
+  /* Keep the two replies adjacent, with their shared criterion above them. */
+  .comparison tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .comparison th:first-child {
+    grid-column: 1 / -1;
+    padding-bottom: 4px;
+  }
+  .comparison thead th:nth-child(2),
+  .comparison thead th:last-child {
+    width: auto;
+    padding-top: 4px;
+  }
+  .comparison tbody td {
+    border: 0;
+    padding-top: 0;
+  }
+  .comparison th,
+  .comparison td {
+    padding-inline: 9px;
+  }
+}

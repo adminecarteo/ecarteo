@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { HomePage, MethodPageContent, OffersPageContent } from '@/components/marketing/pages';
+import { HospitalityPageContent } from '@/components/marketing/hospitality';
 import { LegalPage } from '@/components/legal/legal-page';
 import type { PublicPagePath } from '@/lib/public-site';
 import { StaticLocaleProvider, useLocale } from './locale-context';
@@ -21,6 +22,7 @@ function Content({ path }: { path: PublicPagePath }) {
   if (legal) return <LegalPage kind={legal} publisher={publisher} />;
   if (path === '/methode') return <MethodPageContent publisher={publisher} />;
   if (path === '/offres') return <OffersPageContent publisher={publisher} />;
+  if (path === '/audit-hotellerie') return <HospitalityPageContent publisher={publisher} />;
   return <HomePage publisher={publisher} />;
 }
 

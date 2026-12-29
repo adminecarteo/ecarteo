@@ -48,9 +48,9 @@ Sanitized local evidence is retained under `/private/tmp/ecarteo-static-preview-
 
 ## Required route ordering
 
-The hosted preview established a significant ordering detail: an external catch-all rewrite can run **before** clean-URL `.html` resolution. A published `methode.html` alone did not keep `/methode` on the static service. Use explicit mappings for all five extensionless non-root pages before the external fallback.
+The hosted preview established a significant ordering detail: an external catch-all rewrite can run **before** clean-URL `.html` resolution. A published `methode.html` alone did not keep `/methode` on the static service. Use explicit mappings for all six extensionless non-root pages before the external fallback.
 
-This is the current **production** `routes` block, not a complete Blueprint or a request to create another service. Its array order corresponds to priorities **0 through 5**:
+This is the current **production** `routes` block, not a complete Blueprint or a request to create another service. Its array order corresponds to priorities **0 through 6**.
 
 ```yaml
 routes:
@@ -70,6 +70,9 @@ routes:
     source: /conditions
     destination: /conditions.html
   - type: rewrite
+    source: /audit-hotellerie
+    destination: /audit-hotellerie.html
+  - type: rewrite
     source: /*
     destination: https://ecarteo-production.onrender.com/*
 ```
@@ -85,7 +88,7 @@ The historical staging preview used `https://ecarteo-staging-zy4j.onrender.com/*
 3. Check that login and refresh preserve every required `Set-Cookie` header and its security attributes, including chunked sessions. Verify sign-out and rejected session replay, confirmation/recovery, admin/operator/client authorization and cross-tenant denial through the frontend. Keep tokens and cookie values out of evidence files.
 4. Verify backend-emitted `Cache-Control: private, no-store` on private responses, including sessions, protected HTML, API results and sensitive auth redirects. Static-site header rules may not apply to externally rewritten responses. Check actual proxy responses, original-origin enforcement, and repeated requests from separate identities; a private response must not be served as a shared CDN cache hit. The backend's no-referrer auth-link policy must also survive the proxy.
 5. Verify the actual 10 MiB evidence upload/download, PDF access, French/English persistence, mobile menu and both directions of navigation across the static/Next boundary. Static marketing must use its own asset namespace; Next assets remain with the backend.
-6. After the staging backend naturally sleeps, observe its state through Render's control plane. Request all six canonical marketing URLs, their stylesheet/script/fonts, robots and sitemap, then confirm the backend is still asleep. A preceding data-plane health request would wake it and invalidate this particular independence check. Do not disable production monitoring or artificially keep a Free service awake to obtain a pass.
+6. After the staging backend naturally sleeps, observe its state through Render's control plane. Request all canonical marketing URLs, their stylesheet/script/fonts, robots and sitemap, then confirm the backend is still asleep. A preceding data-plane health request would wake it and invalidate this particular independence check. Do not disable production monitoring or artificially keep a Free service awake to obtain a pass.
 
 Render documents external rewrite forwarding of method/body/query and request cookies, but this is not a substitute for Écartéo's response-cookie, cache and upload acceptance above. [Render proxy behavior](https://render.com/articles/how-to-proxy-analytics-through-your-own-domain)
 
@@ -106,7 +109,7 @@ The domain promotion below has been performed; the DNS and HTTP-query items list
 
 Preserve MX, mail A/CNAME, SPF, DKIM, DMARC, verification TXT records, nameservers and unrelated records. The retired `app` CNAME can be removed separately; that deletion does not create a redirect.
 
-6. Verify Render domain ownership and both TLS certificates normally. Test all four root/`www` HTTP/HTTPS cases, path/UTM preservation, the six public pages/assets, robots, sitemap and an actual root-domain login/session/sign-out. Check backend readiness and private cache/authorization behavior through the new frontend. Do not bypass certificate validation.
+6. Verify Render domain ownership and both TLS certificates normally. Test all four root/`www` HTTP/HTTPS cases, path/UTM preservation, the public pages/assets, robots, sitemap and an actual root-domain login/session/sign-out. Check backend readiness and private cache/authorization behavior through the new frontend. Do not bypass certificate validation.
 7. Disable the static service's provider browsing URL after custom-domain validation, keeping the backend provider URL enabled for rewrites. This is now configured. Record the static/backend revisions, domains, DNS and acceptance evidence. Complete the cold-origin independence check for the deployed arrangement before calling the public crawl restriction fully verified. Search Console verification/submission remains a separate action. The Free dynamic backend can still have login/app cold starts.
 
 ## Rollback

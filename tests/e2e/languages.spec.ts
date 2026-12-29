@@ -36,7 +36,14 @@ test('language choice persists across public and account pages without clearing 
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Welcome back.');
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-  for (const path of ['/', '/methode', '/offres', '/signup', '/forgot-password']) {
+  for (const path of [
+    '/',
+    '/methode',
+    '/offres',
+    '/audit-hotellerie',
+    '/signup',
+    '/forgot-password',
+  ]) {
     await page.goto(path);
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
@@ -52,7 +59,7 @@ test('language choice persists across public and account pages without clearing 
   await page.goto('/');
   await page.screenshot({ path: '/tmp/ecarteo-languages-qa/landing-english.png', fullPage: false });
   await page.setViewportSize({ width: 390, height: 844 });
-  for (const path of ['/', '/methode', '/offres', '/login', '/signup']) {
+  for (const path of ['/', '/methode', '/offres', '/audit-hotellerie', '/login', '/signup']) {
     await page.goto(path);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
       true,

@@ -164,6 +164,33 @@ test('acceptance loads the requested GA4 tag once and queues one sanitized page_
   expect(problems).toEqual([]);
 });
 
+test('the hotel landing page sends only a clean page view after analytics consent', async ({
+  page,
+  context,
+}) => {
+  const network = await isolateSite(context);
+  const url = `${publicOrigin}/audit-hotellerie`;
+  await page.goto(`${url}?utm_source=test#example`);
+  const banner = page.getByRole('region', { name: 'Choix des cookies', exact: true });
+  await banner.getByRole('button', { name: 'Refuser', exact: true }).click();
+  await page.reload();
+  await page.waitForLoadState('networkidle');
+  await expect(banner).toBeHidden();
+  expect(network.googleRequests).toEqual([]);
+  expect(await pageViews(page)).toEqual([]);
+
+  await page.getByRole('button', { name: 'Gérer les cookies', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Accepter', exact: true }).click();
+  await expect.poll(() => pageViews(page)).toHaveLength(1);
+  expect((await pageViews(page))[0][2]).toMatchObject({
+    send_to: measurementId,
+    page_location: url,
+    page_title: 'Écartéo — Hôtellerie',
+    page_referrer: '',
+  });
+  expect(network.unexpectedRequests).toEqual([]);
+});
+
 for (const choice of ['accept', 'refuse', 'customise'] as const) {
   test(`a previous page-view grant requires a fresh ${choice} choice before measurement`, async ({
     page,

@@ -1,3 +1,16 @@
+export const hospitalityMetadata = {
+  fr: {
+    title: 'Audit du parcours client en hôtellerie – Écartéo',
+    description:
+      'Votre réception donne-t-elle les mêmes réponses par téléphone et par e-mail\u00a0? Comparez deux réponses à une demande de réservation avec Écartéo.',
+  },
+  en: {
+    title: 'Hotel customer journey audit – Écartéo',
+    description:
+      'Does your front desk give the same answers by phone and email? Compare two replies to a booking enquiry with Écartéo.',
+  },
+};
+
 export const methodSteps = [
   {
     number: '01',

@@ -255,6 +255,13 @@ export function AuditPreview() {
           </li>
         ))}
       </ol>
+      <a className={styles.exampleLink} href="/audit-hotellerie">
+        {copy(
+          'Découvrir l’audit du parcours client en hôtellerie',
+          'Explore the hotel customer journey audit',
+        )}
+        <Arrow />
+      </a>
     </figure>
   );
 }

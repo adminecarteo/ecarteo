@@ -1,6 +1,7 @@
 import type { Locale } from '@/lib/i18n';
 import type { PublicPagePath } from '@/lib/public-site';
 import { legalContent, type LegalPageKind } from '@/components/legal/content';
+import { hospitalityMetadata } from '@/components/marketing/content';
 
 export const legalPages: Partial<Record<PublicPagePath, LegalPageKind>> = {
   '/mentions-legales': 'publisher',
@@ -9,6 +10,7 @@ export const legalPages: Partial<Record<PublicPagePath, LegalPageKind>> = {
 };
 
 export function pageMetadata(path: PublicPagePath, locale: Locale) {
+  if (path === '/audit-hotellerie') return hospitalityMetadata[locale];
   const legal = legalPages[path];
   if (legal) {
     const content = legalContent[locale][legal];
